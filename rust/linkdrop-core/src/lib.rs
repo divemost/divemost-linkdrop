@@ -197,3 +197,5 @@ mod tests {
 pub mod engine;
 pub mod dependencies;
 mod credentials;
+
+mod managed_tools;
