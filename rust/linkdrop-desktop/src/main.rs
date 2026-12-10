@@ -2,7 +2,7 @@
 #![cfg_attr(all(windows,not(debug_assertions)),windows_subsystem="windows")]
 mod settings;
 use iced::{alignment::Horizontal,clipboard,theme,window,Color,Element,Length,Size,Subscription,Task,Theme};
-use iced::widget::{button,checkbox,column,container,horizontal_space,image,pick_list,progress_bar,row,scrollable,svg,text,text_input,Column,Row};
+use iced::widget::{button,checkbox,column,container,horizontal_space,image,pick_list,progress_bar,row,scrollable,svg,text,text_input,Column};
 use linkdrop_core::{Batch,engine::{self,AudioCodec,Auth,Content,Event,Format,Media,Purpose,Request,VideoCodec},dependencies::{self,ToolStatus}};
 use std::{collections::VecDeque,path::PathBuf,sync::{atomic::{AtomicBool,Ordering},mpsc,Arc},thread,time::{Duration,Instant}};
 use settings::Settings;
@@ -296,7 +296,7 @@ impl App {
 }
 fn main()->iced::Result {
     let lock=match settings::instance_lock(){Ok(f)=>f,Err(_)=>{let _=rfd::MessageDialog::new().set_title("Linkdrop").set_description("Linkdrop is already running, or its settings directory is unavailable.").show();return Ok(())}};
-    iced::application(format!("Linkdrop {VERSION}"),App::update,App::view)
+    iced::application(concat!("Linkdrop ", env!("CARGO_PKG_VERSION")),App::update,App::view)
         .theme(App::theme).subscription(App::subscription)
         .window(window::Settings{size:Size::new(840.,540.),min_size:Some(Size::new(700.,480.)),exit_on_close_request:false,..Default::default()})
         .run_with(move||(App::new(lock),Task::none()))
