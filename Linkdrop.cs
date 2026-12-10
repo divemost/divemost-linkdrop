@@ -118,12 +118,12 @@ sealed class MainWindow : Form {
         Text = "Linkdrop 0.23.0"; Font = new Font("Segoe UI", 10f); ForeColor=ink;
         BackColor=UiTheme.Background; ClientSize=new Size(840, 590); MinimumSize=new Size(740, 520);
         AutoScaleMode=AutoScaleMode.Font; StartPosition=FormStartPosition.CenterScreen;
-        var root=new TableLayoutPanel { Dock=DockStyle.None, Anchor=AnchorStyles.Top|AnchorStyles.Left, Padding=new Padding(26,22,26,18), ColumnCount=1, RowCount=16,AutoScroll=false,GrowStyle=TableLayoutPanelGrowStyle.FixedSize };
+        var root=new TableLayoutPanel { Dock=DockStyle.None, Anchor=AnchorStyles.Top|AnchorStyles.Left, Padding=new Padding(26,22,26,18), ColumnCount=1, RowCount=14,AutoScroll=false,GrowStyle=TableLayoutPanelGrowStyle.FixedSize };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         mainHost=new Panel{Dock=DockStyle.Fill,Margin=Padding.Empty}; Controls.Add(mainHost);mainHost.Controls.Add(root);mainLayout=root;
         mainHost.Resize+=(a,b)=>CenterMainContent();LoadSignIn();
-        int[] heights={50,34,24,38,28,24,38,24,38,32,0,28,18,36,12,42};
-        for(int i=0;i<heights.Length;i++) root.RowStyles.Add(heights[i]==0?new RowStyle(SizeType.Percent,100):new RowStyle(SizeType.Absolute,heights[i]));
+        int[] heights={50,34,24,38,28,24,38,24,38,32,0,28,42,0};
+        for(int i=0;i<heights.Length;i++) root.RowStyles.Add(i==10?new RowStyle(SizeType.Percent,100):new RowStyle(SizeType.Absolute,heights[i]));
         var ownedIcon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);Icon=ownedIcon;Disposed+=(a,b)=>{if(ownedIcon!=null)ownedIcon.Dispose();};
         var brand=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Margin=new Padding(0)};
         brand.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,58));brand.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));brand.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,44));
@@ -152,16 +152,19 @@ sealed class MainWindow : Form {
         folder.Text=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads"); folder.Dock=DockStyle.Fill; folder.Margin=new Padding(0,6,8,4);folder.AccessibleName="Download folder";
         StyleButton(browse,"Browse…",false); browse.Click+=(s,e)=>{using(var dlg=new FolderBrowserDialog()){dlg.Description="Select the download folder"; if(Directory.Exists(folder.Text))dlg.SelectedPath=folder.Text; if(dlg.ShowDialog(this)==DialogResult.OK)folder.Text=dlg.SelectedPath;}};
         browse.Margin=new Padding(6,4,0,4);root.Controls.Add(Line(new RoundedField(folder),browse,100),0,8); root.RowStyles[8].Height=38;
-        // Task actions belong after the details, progress and dependency status.
-        var actions=new TableLayoutPanel {Dock=DockStyle.Fill, ColumnCount=2,RowCount=1,Margin=Padding.Empty};
-        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,122));actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));actions.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        StyleButton(cancel,"Cancel",false);cancel.Margin=new Padding(0,3,6,4);cancel.Enabled=false;cancel.TabIndex=0;
+        // Keep progress and the compact task actions on one line.
+        var actions=new TableLayoutPanel {Dock=DockStyle.Fill, ColumnCount=3,RowCount=1,Margin=Padding.Empty};
+        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,106));actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,148));actions.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+        StyleButton(cancel,"Cancel",false);cancel.Margin=new Padding(0,3,8,4);cancel.Enabled=false;cancel.TabIndex=0;
         StyleButton(start,"Download",true);start.Font=new Font(Font,FontStyle.Bold);start.TabIndex=1;
         start.Click+=(s,e)=>StartOperation(false);cancel.Click+=(s,e)=>CancelDownload();
-        actions.Controls.Add(cancel,0,0);actions.Controls.Add(start,1,0);root.Controls.Add(actions,0,15);
+        progress.Dock=DockStyle.Fill;progress.Margin=new Padding(0,2,18,2);actions.Controls.Add(progress,0,0);
+        actions.Controls.Add(cancel,1,0);actions.Controls.Add(start,2,0);root.Controls.Add(actions,0,12);
         state.Text="Ready to download"; state.Dock=DockStyle.Fill; state.Font=new Font(Font,FontStyle.Bold); state.AutoEllipsis=true; state.TextAlign=ContentAlignment.MiddleLeft; state.TextChanged+=(s,e)=>UpdateStateColor();root.Controls.Add(state,0,11);
-        progress.Dock=DockStyle.Fill; progress.Margin=new Padding(0,2,0,2); root.Controls.Add(progress,0,12);
-        detail.Text="Paste one or more links, separated by commas."; UiTheme.Role(detail,"muted"); detail.Dock=DockStyle.Fill; detail.TextAlign=ContentAlignment.MiddleLeft;detail.AutoEllipsis=true; root.Controls.Add(detail,0,13);
+        // No idle instructions in the footer; the links label already explains input.
+        UiTheme.Role(detail,"muted");detail.Dock=DockStyle.Fill;detail.Margin=Padding.Empty;detail.TextAlign=ContentAlignment.MiddleLeft;detail.AutoEllipsis=true;root.Controls.Add(detail,0,13);
+        detail.TextChanged+=(a,b)=>RefreshDetailLayout();
         detailsToggle.Dock=DockStyle.Fill;detailsToggle.Margin=Padding.Empty;detailsToggle.Click+=(s,e)=>SetDetails(!detailsVisible);root.Controls.Add(detailsToggle,0,9);
         log.Multiline=true; log.ReadOnly=true; log.ScrollBars=ScrollBars.None; log.WordWrap=true; log.Dock=DockStyle.Fill; log.BackColor=UiTheme.Surface; log.Font=new Font("Consolas",9f); log.Margin=new Padding(0,0,0,5); detailsHost=new Panel{Dock=DockStyle.Fill,Margin=Padding.Empty,Padding=new Padding(0,0,0,10),MinimumSize=Size.Empty};
         detailsHost.Controls.Add(new ThemedLogPanel(log){Dock=DockStyle.Fill});root.Controls.Add(detailsHost,0,10);detailsHost.Controls[0].Visible=false;
@@ -173,7 +176,7 @@ sealed class MainWindow : Form {
         notificationTimer.Tick+=(s,e)=>NotifyDependencyUpdates();notificationTimer.Start();
         outputTimer.Tick+=(s,e)=>DrainOutput(256);
         Activated+=(s,e)=>{if(UiTheme.Refresh()){UiTheme.Apply(this);UpdateStateColor();}};
-        UiTheme.Apply(this);UpdateStateColor(); Shown+=(s,e)=>{CenterMainContent();ConfigureMainMinimum();SetDetails(false);};
+        UiTheme.Apply(this);UpdateStateColor(); Shown+=(s,e)=>{RefreshDetailLayout();SetDetails(false);};
         LocationChanged+=(s,e)=>CenterMainContent();
         FormClosing+=(s,e)=>{if(running==null){CleanupCookie();return;}e.Cancel=true;if(closeAfterOperation)return;
             if(MessageBox.Show(this,"An operation is running. Cancel it and close?","Linkdrop",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
@@ -188,7 +191,10 @@ sealed class MainWindow : Form {
         // 880 at 1080p, grows gently on wider logical desktops, capped at 1120.
         double limit=Math.Min(1120,880+Math.Max(0,work-1920)*0.20);
         int width=Math.Min(mainHost.ClientSize.Width,(int)Math.Round(limit*scale));
-        Rectangle bounds=new Rectangle((mainHost.ClientSize.Width-width)/2,0,width,mainHost.ClientSize.Height);
+        // A collapsed log must not stretch the footer away from the inputs.
+        int height=mainHost.ClientSize.Height;
+        if(!detailsVisible&&mainLayout.RowStyles.Count==mainLayout.RowCount)height=Math.Min(height,MainFixedHeight());
+        Rectangle bounds=new Rectangle((mainHost.ClientSize.Width-width)/2,0,width,Math.Max(0,height));
         if(mainLayout.Bounds!=bounds)mainLayout.Bounds=bounds;
     }
     int MainFixedHeight(){
@@ -196,32 +202,39 @@ sealed class MainWindow : Form {
         foreach(RowStyle row in mainLayout.RowStyles)if(row.SizeType==SizeType.Absolute)height+=(int)Math.Ceiling(row.Height);
         return height;
     }
+    int MainTargetHeight(){return MainFixedHeight()+(detailsVisible?Math.Max(170,Font.Height*12):0);}
     void ConfigureMainMinimum(){
-        // Keep the fixed rows at their actual scaled heights; scroll only on small screens.
+        // Reserve room for meaningful details when present, preserving the expanded log.
         int chrome=Height-ClientSize.Height;
         int work=Screen.FromControl(this).WorkingArea.Height;
-        int needed=MainFixedHeight()+chrome;
-        mainLayout.AutoScroll=needed>work-12;
-        MinimumSize=new Size(MinimumSize.Width,Math.Min(needed,Math.Max(1,work-12)));
+        int fixedHeight=MainFixedHeight();
+        int targetHeight=MainTargetHeight();
+        mainLayout.AutoScroll=targetHeight+chrome>work-12;
+        mainLayout.AutoScrollMinSize=mainLayout.AutoScroll?new Size(0,targetHeight):Size.Empty;
+        MinimumSize=new Size(MinimumSize.Width,Math.Min(fixedHeight+chrome,Math.Max(1,work-12)));
+    }
+    void RefreshDetailLayout(){
+        if(mainLayout==null||mainLayout.RowStyles.Count<=13)return;
+        float height=String.IsNullOrWhiteSpace(detail.Text)?0:mainLayout.RowStyles[1].Height;
+        if(mainLayout.RowStyles[13].Height==height)return;
+        mainLayout.RowStyles[13].Height=height;
+        if(Visible&&IsHandleCreated)ConfigureMainMinimum();
+        CenterMainContent();
+        mainLayout.PerformLayout();
     }
     void SetDetails(bool show){
         bool changed=detailsVisible!=show;detailsVisible=show;
         detailsToggle.Expanded=show;detailsHost.Controls[0].Visible=show;
-        // Row 10 stays percent-sized even when the log is hidden. The visible
-        // host absorbs spare height, never the footer or the input controls.
-        int fixedHeight=MainFixedHeight();
-        int logHeight=Math.Max(170,Font.Height*12);
+        // Only the open log absorbs spare height; collapsed content remains compact.
         int maxHeight=Math.Max(1,Screen.FromControl(this).WorkingArea.Height-(Height-ClientSize.Height)-12);
-        int targetHeight=fixedHeight+(show?logHeight:0);
-        // If the monitor is too short for the expanded log, scroll the content
-        // instead of squeezing the text fields or the footer.
-        mainLayout.AutoScroll=targetHeight>maxHeight;
-        mainLayout.AutoScrollMinSize=mainLayout.AutoScroll?new Size(0,targetHeight):Size.Empty;
+        int targetHeight=MainTargetHeight();
+        ConfigureMainMinimum();
         if(WindowState==FormWindowState.Normal){
             int desired=Math.Min(targetHeight,maxHeight);
             if(show){if(ClientSize.Height<desired)ClientSize=new Size(ClientSize.Width,desired);}
             else if(changed||!show)ClientSize=new Size(ClientSize.Width,desired);
         }
+        CenterMainContent();
         mainLayout.PerformLayout();
         if(show&&changed)log.FollowEnd();
     }
@@ -240,7 +253,7 @@ sealed class MainWindow : Form {
         start.Enabled=running==null&&!localCheckPending&&toolsHealthy&&ytdlp!=null&&ffmpeg!=null&&deno!=null;
         if(running==null&&localCheckPending){state.Text="Checking required tools…";detail.Text="You can paste links and choose settings in the meantime.";}
         else if(running==null&&!start.Enabled){state.Text="Required tools are missing or unusable";detail.Text="Open Settings > General > Manage dependencies to install or repair them.";}
-        else if(running==null&&(state.Text=="Required tools are missing or unusable"||state.Text=="Checking required tools…")){state.Text="Ready to download";detail.Text="Paste one or more links, separated by commas.";}
+        else if(running==null&&(state.Text=="Required tools are missing or unusable"||state.Text=="Checking required tools…")){state.Text="Ready to download";detail.Text="";}
     }
     void PostCheck(Action action){try{if(!IsDisposed&&!Disposing)BeginInvoke(action);}catch(InvalidOperationException){}}
     void StartBackgroundCheck(){
@@ -279,11 +292,17 @@ sealed class MainWindow : Form {
             var general=new Panel{Dock=DockStyle.Fill,AutoScroll=true};pages.Controls.Add(general);
             Action<int> showSection=delegate(int selected){general.Visible=selected==0;sign.Visible=selected==1;tech.Visible=selected==2;generalTab.Active=selected==0;signTab.Active=selected==1;advancedTab.Active=selected==2;};
             generalTab.Click+=(a,b)=>showSection(0);signTab.Click+=(a,b)=>showSection(1);advancedTab.Click+=(a,b)=>showSection(2);showSection(0);
-            var gt=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=1,RowCount=8};gt.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));foreach(int h in new[]{28,42,18,28,48,42,28,42})gt.RowStyles.Add(new RowStyle(SizeType.Absolute,h));general.Controls.Add(gt);
-            gt.Controls.Add(LabelOf("Appearance",10,true),0,0);var theme=new RoundedCombo{AccessibleName="Appearance"};SetupCombo(theme,new[]{"System","Light","Dark"});theme.SelectedIndex=(int)UiTheme.Mode;gt.Controls.Add(theme,0,1);
-            gt.Controls.Add(LabelOf("Dependencies",10,true),0,3);var depStatus=LabelOf(dependencyStatus,10,false);UiTheme.Role(depStatus,"muted");gt.Controls.Add(depStatus,0,4);
-            var manage=new RoundedButton();StyleButton(manage,"Manage dependencies…",false);gt.Controls.Add(manage,0,5);
-            var release=LabelOf("Linkdrop 0.23.0 — Windows preview",10,true);gt.Controls.Add(release,0,6);var releases=new RoundedButton();StyleButton(releases,"View GitHub releases…",false);gt.Controls.Add(releases,0,7);
+            var gt=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=3,RowCount=1,Margin=Padding.Empty};
+            gt.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));gt.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,24));gt.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));gt.RowStyles.Add(new RowStyle(SizeType.AutoSize));general.Controls.Add(gt);
+            var generalLeft=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=1,RowCount=6,Margin=Padding.Empty};
+            generalLeft.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));foreach(int h in new[]{28,42,14,28,48,42})generalLeft.RowStyles.Add(new RowStyle(SizeType.Absolute,h));gt.Controls.Add(generalLeft,0,0);
+            var generalRight=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=1,RowCount=3,Margin=Padding.Empty};
+            generalRight.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));foreach(int h in new[]{28,42,42})generalRight.RowStyles.Add(new RowStyle(SizeType.Absolute,h));gt.Controls.Add(generalRight,2,0);
+            generalLeft.Controls.Add(LabelOf("Appearance",10,true),0,0);var theme=new RoundedCombo{AccessibleName="Appearance"};SetupCombo(theme,new[]{"System","Light","Dark"});theme.Margin=new Padding(0,4,0,4);theme.SelectedIndex=(int)UiTheme.Mode;generalLeft.Controls.Add(theme,0,1);
+            generalLeft.Controls.Add(LabelOf("Dependencies",10,true),0,3);var depStatus=LabelOf(dependencyStatus,10,false);depStatus.AutoEllipsis=false;UiTheme.Role(depStatus,"muted");generalLeft.Controls.Add(depStatus,0,4);
+            var manage=new RoundedButton();StyleButton(manage,"Manage dependencies…",false);manage.Margin=new Padding(0,3,0,4);generalLeft.Controls.Add(manage,0,5);
+            generalRight.Controls.Add(LabelOf("Linkdrop updates",10,true),0,0);var release=LabelOf("0.23.0 — Windows preview",10,false);release.AutoEllipsis=false;UiTheme.Role(release,"muted");generalRight.Controls.Add(release,0,1);
+            var releases=new RoundedButton();StyleButton(releases,"View GitHub releases…",false);releases.Margin=new Padding(0,3,0,4);generalRight.Controls.Add(releases,0,2);
             releases.Click+=(a,b)=>{try{using(var launched=Process.Start(new ProcessStartInfo("https://github.com/divemost/divemost-linkdrop/releases"){UseShellExecute=true})){} }catch{MessageBox.Show(d,"Could not open GitHub releases.");}};
             // Live status while the background check completes; dialog timer is owned by this form.
             var depTimer=new Timer{Interval=500};depTimer.Tick+=(a,b)=>{depStatus.Text=dependencyStatus;manage.Enabled=!dependencyScanRunning&&running==null&&batch==null;};depTimer.Start();d.Disposed+=(a,b)=>depTimer.Dispose();manage.Enabled=!dependencyScanRunning;
