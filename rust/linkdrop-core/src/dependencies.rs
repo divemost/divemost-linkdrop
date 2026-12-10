@@ -113,6 +113,7 @@ fn probe(i:usize,cancel:&AtomicBool)->ToolStatus{
     // de-duplication must not change the path used to locate matching FFprobe.
     let mut seen=HashSet::new();let mut broken=None;
     for p in candidates(t.id){
+        if managed_tools::owns_path(i,&p){continue}
         if cancel.load(Ordering::Acquire){break}
         if !seen.insert(if i==1{p.clone()}else{fs_key(&p)}){continue}
         if let Some(version)=probe_path(i,&p,cancel){
@@ -149,7 +150,7 @@ fn check_update(i:usize,t:&mut ToolStatus,c:&reqwest::blocking::Client){
 }
 pub fn scan(tx:Sender,cancel:Arc<AtomicBool>){
     let mut rows=empty();
-    for i in 0..3{rows[i]=probe(i,&cancel);engine::send(&tx,Event::ToolState(rows.clone()));}
+    for i in 0..3{rows[i]=probe(i,&cancel);if let Some(path)=&rows[i].path{engine::log(&tx,format!("{}: {}",rows[i].name,path.display()));}engine::send(&tx,Event::ToolState(rows.clone()));}
     // No HTTP requests for externally managed installations.
     if rows.iter().any(|t|t.usable&&t.managed){
         if let Ok(c)=managed_tools::client(){
