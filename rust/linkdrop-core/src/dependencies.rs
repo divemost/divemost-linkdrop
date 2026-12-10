@@ -10,7 +10,27 @@ pub fn find(name:&str)->Option<PathBuf>{
     if let Ok(p)=std::env::current_exe(){if let Some(dir)=p.parent(){dirs.push(dir.join("tools"));}}
     #[cfg(windows)] if let Some(local)=std::env::var_os("LOCALAPPDATA"){dirs.push(PathBuf::from(local).join("Microsoft").join("WinGet").join("Links"));}
     if let Some(path)=std::env::var_os("PATH"){dirs.extend(std::env::split_paths(&path));}
-    dirs.into_iter().filter(|p|p.is_absolute()).map(|p|p.join(&exe)).find(|p|p.is_file())
+    // Finder-launched .app bundles do not inherit an interactive shell's PATH.
+    // Respect explicit PATH first; then try the native Homebrew prefix.
+    #[cfg(target_os="macos")] {
+        #[cfg(target_arch="aarch64")] dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        #[cfg(target_arch="x86_64")] dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.push(PathBuf::from("/usr/bin"));
+        if let Ok(p)=std::env::current_exe(){
+            if let Some(parent)=p.parent().and_then(Path::parent).and_then(Path::parent).and_then(Path::parent){
+                if p.parent().and_then(Path::file_name).is_some_and(|n|n=="MacOS"){dirs.push(parent.join("tools"));}
+            }
+        }
+    }
+    dirs.into_iter().filter(|p|p.is_absolute()).map(|p|p.join(&exe)).find(|p| {
+        if !p.is_file(){return false}
+        #[cfg(unix)] {
+            use std::os::unix::fs::PermissionsExt;
+            return p.metadata().is_ok_and(|m|m.permissions().mode()&0o111!=0);
+        }
+        #[cfg(not(unix))] {true}
+    })
 }
 pub fn empty()->Vec<ToolStatus>{SPECS.iter().map(|(name,_,id,_)|ToolStatus{name,id,path:None,version:String::new(),status:"Checking…".into(),usable:false,update:false,managed:false}).collect()}
 fn probe(i:usize,cancel:&AtomicBool)->ToolStatus{
