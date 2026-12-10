@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Per-user installations. No package manager, shell, elevation or arbitrary archive extraction.
 //! Trust boundary: HTTPS to explicitly selected GitHub publishers plus the release asset SHA-256
-//! digest supplied by GitHub's authenticated REST API. This is not independent publisher signing.
+//! digest supplied by GitHub's HTTPS REST API. This is not independent publisher signing.
 use crate::engine::{self,Event,Sender};
 use directories::ProjectDirs;
 use reqwest::blocking::Client;
 use serde::{Deserialize,Serialize};
 use sha2::{Digest,Sha256};
-use std::{collections::BTreeMap,fs::{self,File,OpenOptions},io::{self,Read,Write},path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering},time::{Duration,Instant}};
+use std::{collections::BTreeMap,fs::{self,File,OpenOptions},io::{Read,Write},path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering},time::{Duration,Instant}};
 
 const MAX_ASSET:u64=512*1024*1024;
 const MAX_ARCHIVE:u64=1024*1024*1024;
@@ -82,7 +82,7 @@ fn select_offer(s:Source,r:Release)->Result<Offer>{
 pub fn offer(c:&Client,i:usize)->Result<Offer>{
     let s=source(i)?;
     let url=format!("https://api.github.com/repos/{}/releases/{}",s.repo,s.endpoint);
-    let response=get(c,&url)?;
+    let response=c.get(&url).timeout(Duration::from_secs(25)).send().and_then(|r|r.error_for_status()).map_err(err)?;
     let mut bytes=Vec::new();response.take(MAX_META+1).read_to_end(&mut bytes).map_err(err)?;
     if bytes.len() as u64>MAX_META{return Err("Release metadata too large.".into())}
     select_offer(s,serde_json::from_slice(&bytes).map_err(err)?)
@@ -92,6 +92,10 @@ fn hash_file(path:&Path)->Result<String>{
     let mut buf=[0u8;65536];let mut count=0u64;
     loop{let n=f.read(&mut buf).map_err(err)?;if n==0{break}count+=n as u64;if count>MAX_ASSET{return Err("File exceeds size limit.".into())}h.update(&buf[..n]);}
     Ok(format!("{:x}",h.finalize()))
+}
+fn verify_download(count:u64,actual:&str,expected_size:u64,expected_digest:&str)->Result<()>{
+    if count!=expected_size||actual!=expected_digest{return Err("SHA-256 or size verification failed. Nothing installed.".into())}
+    Ok(())
 }
 fn download(c:&Client,o:&Offer,to:&Path,tx:&Sender,cancel:&AtomicBool)->Result<()>{
     let mut r=get(c,&o.url)?;if r.content_length().is_some_and(|n|n!=o.size){return Err("Unexpected download size.".into())}
@@ -107,7 +111,7 @@ fn download(c:&Client,o:&Offer,to:&Path,tx:&Sender,cancel:&AtomicBool)->Result<(
             let _=tx.try_send(Event::Progress(count as f32/o.size as f32*100.,detail));last=Instant::now();
         }
     }
-    if count!=o.size||format!("{:x}",hash.finalize())!=o.digest{return Err("SHA-256 or size verification failed. Nothing installed.".into())}
+    verify_download(count,&format!("{:x}",hash.finalize()),o.size,&o.digest)?;
     f.sync_all().map_err(err)?;Ok(())
 }
 fn copy_binary(mut input:impl Read,to:&Path,limit:u64,cancel:&AtomicBool)->Result<()>{
@@ -178,6 +182,11 @@ fn validated(i:usize,base:&Path,r:&Receipt)->Result<PathBuf>{
     }Ok(folder.join(&expected[0]))
 }
 pub struct Installed{pub path:PathBuf,pub digest:String}
+pub fn owns_path(i:usize,path:&Path)->bool{
+    let Ok(b)=base(i)else{return false};
+    if path.starts_with(&b){return true}
+    match (fs::canonicalize(path),fs::canonicalize(b)){(Ok(p),Ok(root))=>p.starts_with(root),_=>false}
+}
 pub fn current(i:usize)->Result<Option<Installed>>{
     let b=base(i)?;if !b.join("active.json").exists(){return Ok(None)}
     let r=read_receipt(&b)?;let path=validated(i,&b,&r)?;Ok(Some(Installed{path,digest:r.digest}))
@@ -185,7 +194,7 @@ pub fn current(i:usize)->Result<Option<Installed>>{
 pub fn install(c:&Client,i:usize,o:&Offer,tx:&Sender,cancel:&AtomicBool,probe:impl Fn(&Path)->bool)->Result<()>{
     let b=base(i)?;fs::create_dir_all(&b).map_err(err)?;
     // The existing pointer remains unchanged until extraction, hashes and executable probes succeed.
-    let old=read_receipt(&b).ok();
+    let old=read_receipt(&b).ok().filter(|r|validated(i,&b,r).is_ok());
     let temp=tempfile::Builder::new().prefix("staging-").tempdir_in(&b).map_err(err)?;
     let archive=temp.path().join("download");
     download(c,o,&archive,tx,cancel)?;
@@ -234,6 +243,12 @@ mod tests{
         extract(Format::Raw,&raw,&out,&wanted,&flag).unwrap();
         assert_eq!(fs::read(out.join("tool")).unwrap(),b"fixture");
         assert!(extract(Format::Raw,&raw,&out,&wanted,&flag).is_err());
+    }
+    #[test]fn payload_size_and_digest_must_match(){
+        let digest=format!("{:x}",Sha256::digest(b"fixture"));
+        assert!(verify_download(7,&digest,7,&digest).is_ok());
+        assert!(verify_download(6,&digest,7,&digest).is_err());
+        assert!(verify_download(7,&"a".repeat(64),7,&digest).is_err());
     }
     #[test]fn redirect_allowlist(){assert!(allowed_url(&reqwest::Url::parse("https://release-assets.githubusercontent.com/a").unwrap()));assert!(!allowed_url(&reqwest::Url::parse("http://github.com/a").unwrap()));assert!(!allowed_url(&reqwest::Url::parse("https://github.com.evil.example/a").unwrap()));assert!(!valid_folder("../generation-a"));}
 }
