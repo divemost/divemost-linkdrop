@@ -283,11 +283,13 @@ impl App {
         let stats=match elapsed{Some(v)=>format!("{}{}Elapsed {:02}:{:02}",self.dependency_detail,if self.dependency_detail.is_empty(){""}else{" · "},v/60,v%60),None=>self.dependency_detail.clone()};
         let needs=self.rows.iter().any(|t|!t.usable||t.update);
         let first=!self.settings.setup_complete;
-        let mut page=column![text(if first{"Dependency setup"}else{"Manage dependencies"}).size(25),text("Required tools: yt-dlp, FFmpeg and Deno. Installation uses the current Windows user where possible.").size(13).color(self.muted()),rows,
+        let mut page=column![text(if first{"Dependency setup"}else{"Manage dependencies"}).size(25),text(if cfg!(windows){"Required tools: yt-dlp, FFmpeg and Deno. Installation uses the current Windows user where possible."}else{"Install yt-dlp, FFmpeg (including ffprobe) and Deno on your system or in tools/ beside Linkdrop, then Check again."}).size(13).color(self.muted()),rows,
             text("Dependency details").size(15),container(scrollable(text(self.dependency_log.iter().cloned().collect::<Vec<_>>().join("\n")).size(12)).height(150)).padding(8).style(container::rounded_box),
             text(&self.dependency_status).size(15),progress_bar(0.0..=100.0,self.dependency_progress).height(8)].spacing(12);
         if !stats.is_empty(){page=page.push(text(stats).size(13).color(self.muted()));}
-        page.push(row![fixed_action("Check again",(!self.busy()).then_some(Message::Check),false,116.),horizontal_space(),fixed_action(if self.busy(){"Cancel"}else{"Back"},if self.busy(){Some(Message::Cancel)}else{(!first).then_some(Message::Back)},false,100.),fixed_action(if first{"Install dependencies"}else{"Install / update all"},(!self.busy()&&needs).then_some(Message::Install),true,200.)].spacing(8)).into()
+        let mut actions=row![fixed_action("Check again",(!self.busy()).then_some(Message::Check),false,116.),horizontal_space(),fixed_action(if self.busy(){"Cancel"}else{"Back"},if self.busy(){Some(Message::Cancel)}else{(!first).then_some(Message::Back)},false,100.)].spacing(8);
+        if cfg!(windows){actions=actions.push(fixed_action(if first{"Install dependencies"}else{"Install / update all"},(!self.busy()&&needs).then_some(Message::Install),true,200.));}
+        page.push(actions).into()
     }
     fn notice_page(&self)->Element<'_,Message>{
         let n=self.rows.iter().filter(|t|t.update).count();
