@@ -246,7 +246,7 @@ impl App {
                 let dep_status=if self.busy(){"Checking dependencies…".into()}else if !self.ready(){"Required dependencies need attention".into()}else{let n=self.rows.iter().filter(|t|t.update).count();if n>0{format!("{n} update(s) available")}else{"Required executables verified".into()}};
                 content=content.push(setting_row("Appearance","Choose the colour theme.",selector(THEME,&self.draft.theme,Message::Theme),muted));
                 content=content.push(setting_row("Dependencies",&dep_status,action("Manage dependencies…",(!self.busy()).then_some(Message::Dependencies),false),muted));
-                content=content.push(setting_row("Linkdrop updates",&format!("{VERSION} — Rust Windows preview"),action("View GitHub releases…",Some(Message::ReleasePage),false),muted));
+                content=content.push(setting_row("Linkdrop updates",&format!("{VERSION} — Rust {} preview",if cfg!(windows){"Windows"}else if cfg!(target_os="linux"){"Linux"}else{"macOS"}),action("View GitHub releases…",Some(Message::ReleasePage),false),muted));
             }
             1=>{
                 content=content.push(text("Linkdrop tries every download anonymously first. Save a sign-in method only for direct YouTube videos that require your account.").size(14));
