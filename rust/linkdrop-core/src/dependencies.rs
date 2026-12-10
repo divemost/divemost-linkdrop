@@ -111,15 +111,9 @@ fn probe(i:usize,cancel:&AtomicBool)->ToolStatus{
     let mut t=blank(i);
     // Inspect all candidates, not just the first PATH hit. Canonicalizing for
     // de-duplication must not change the path used to locate matching FFprobe.
-    let mut seen=HashSet::new();let mut broken=None;
-    for p in candidates(t.id){
-        if managed_tools::owns_path(i,&p){continue}
-        if cancel.load(Ordering::Acquire){break}
-        if !seen.insert(if i==1{p.clone()}else{fs_key(&p)}){continue}
-        if let Some(version)=probe_path(i,&p,cancel){
-            t.path=Some(p);t.version=version;t.usable=true;t.status="Using existing installation — managed externally".into();return t
-        }
-        if broken.is_none(){broken=Some(p);}
+    let (existing,broken)=probe_external(i,candidates(t.id),cancel);
+    if let Some((path,version))=existing{
+        t.path=Some(path);t.version=version;t.usable=true;t.status="Using existing installation — managed externally".into();return t
     }
     match managed_tools::current(i){
         Ok(Some(owned))=>{
@@ -134,6 +128,17 @@ fn probe(i:usize,cancel:&AtomicBool)->ToolStatus{
         }
     }
     t
+}
+fn probe_external(i:usize,paths:Vec<PathBuf>,cancel:&AtomicBool)->(Option<(PathBuf,String)>,Option<PathBuf>){
+    let mut seen=HashSet::new();let mut broken=None;
+    for p in paths{
+        if managed_tools::owns_path(i,&p){continue}
+        if cancel.load(Ordering::Acquire){break}
+        if !seen.insert(if i==1{p.clone()}else{fs_key(&p)}){continue}
+        if let Some(version)=probe_path(i,&p,cancel){return (Some((p,version)),broken)}
+        if broken.is_none(){broken=Some(p);}
+    }
+    (None,broken)
 }
 fn fs_key(p:&Path)->PathBuf{std::fs::canonicalize(p).unwrap_or_else(|_|p.to_owned())}
 pub fn can_install(t:&ToolStatus)->bool{(!t.usable&&(t.managed||t.path.is_none()))||(t.managed&&t.update)}
@@ -191,6 +196,29 @@ pub fn install(tx:Sender,cancel:Arc<AtomicBool>,mut rows:Vec<ToolStatus>){
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[cfg(unix)]
+    fn fixture(path:&Path,output:&str){
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path,format!("#!/bin/sh\nprintf '%s\\n' '{}'\n",output)).unwrap();
+        std::fs::set_permissions(path,std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    #[cfg(unix)]
+    #[test]fn external_discovery_tries_later_working_installations(){
+        let dir=tempfile::tempdir().unwrap();
+        let bad=dir.path().join("bad");let good=dir.path().join("good");
+        std::fs::create_dir(&bad).unwrap();std::fs::create_dir(&good).unwrap();
+        let broken=bad.join("ffmpeg");let working=good.join("ffmpeg");
+        fixture(&broken,"ffmpeg version 9.1");fixture(&working,"ffmpeg version 9.1");
+        fixture(&good.join("ffprobe"),"ffprobe version 9.1");
+        let (found,first_bad)=probe_external(1,vec![broken.clone(),working.clone()],&AtomicBool::new(false));
+        assert_eq!(found,Some((working,"9.1".into())));assert_eq!(first_bad,Some(broken));
+    }
+    #[cfg(unix)]
+    #[test]fn ffmpeg_rejects_mismatched_ffprobe(){
+        let dir=tempfile::tempdir().unwrap();let path=dir.path().join("ffmpeg");
+        fixture(&path,"ffmpeg version 9.1");fixture(&dir.path().join("ffprobe"),"ffprobe version 8.1");
+        assert!(probe_path(1,&path,&AtomicBool::new(false)).is_none());
+    }
     #[test]fn external_tools_are_not_install_targets(){
         let mut t=blank(0);assert!(can_install(&t));
         t.path=Some(PathBuf::from("external"));t.usable=true;t.update=true;assert!(!can_install(&t));
