@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Prepare explicitly authorized credentials only for direct YouTube retries.
-use crate::engine::{Auth,hidden_command};
-use std::{io::{Read,Write},path::PathBuf,fs::File,process::Stdio};
+use crate::engine::Auth;
+use std::{io::{Read,Write},fs::File};
+#[cfg(windows)] use crate::engine::hidden_command;
+#[cfg(windows)] use std::{path::PathBuf,process::Stdio};
 pub struct Prepared {pub auth:Auth, temp:Option<tempfile::TempDir>}
 impl Prepared{
     pub fn new(auth:&Auth)->Result<Self,String>{
