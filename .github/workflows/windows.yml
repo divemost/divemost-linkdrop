@@ -2,13 +2,13 @@ name: Windows preview
 on:
   push:
     branches: [main]
-    tags: ['v0.23.0']
+    tags: ['v0.24.0']
   pull_request:
     branches: [main]
   workflow_dispatch:
     inputs:
       publish_preview:
-        description: 'Publish the tested v0.23.0 prerelease from main'
+        description: 'Publish the tested v0.24.0 prerelease from main'
         type: boolean
         default: false
 permissions:
@@ -36,15 +36,15 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist | Out-Null
-          Compress-Archive -Path Linkdrop.exe,README.txt,LICENSE,THIRD-PARTY-NOTICES.md -DestinationPath dist/Linkdrop-0.23.0-Windows.zip
-          $hash = (Get-FileHash dist/Linkdrop-0.23.0-Windows.zip -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  Linkdrop-0.23.0-Windows.zip" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          Compress-Archive -Path Linkdrop.exe,README.txt,LICENSE,THIRD-PARTY-NOTICES.md -DestinationPath dist/Linkdrop-0.24.0-Windows.zip
+          $hash = (Get-FileHash dist/Linkdrop-0.24.0-Windows.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  Linkdrop-0.24.0-Windows.zip" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: windows-preview
           path: dist/
   release:
-    if: github.repository == 'divemost/divemost-linkdrop' && (github.ref == 'refs/tags/v0.23.0' || (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish_preview) || (github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'Publish Linkdrop 0.23.0 preview'))
+    if: github.repository == 'divemost/divemost-linkdrop' && (github.ref == 'refs/tags/v0.24.0' || (github.ref == 'refs/heads/main' && (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.publish_preview))) || (github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'Publish Linkdrop 0.24.0 preview'))
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -58,4 +58,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create v0.23.0 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title 'Linkdrop 0.23.0 — Windows preview' --notes 'Windows preview. Automated compilation and regression tests passed; live GUI validation and code signing remain pending.' dist/Linkdrop-0.23.0-Windows.zip dist/SHA256SUMS.txt
+          if gh release view v0.24.0 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo 'Release already exists; leaving unchanged.'; exit 0; fi
+          gh release create v0.24.0 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title 'Linkdrop 0.24.0 — Windows preview' --notes 'Windows preview. Automated compilation and regression tests passed; live GUI validation and code signing remain pending.' dist/Linkdrop-0.24.0-Windows.zip dist/SHA256SUMS.txt
