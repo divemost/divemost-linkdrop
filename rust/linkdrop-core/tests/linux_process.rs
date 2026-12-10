@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#![cfg(target_os = "linux")]
+#![cfg(unix)]
 use linkdrop_core::engine::run_process;
 use std::{path::Path, sync::atomic::{AtomicBool, Ordering}, time::{Duration, Instant}};
 
@@ -17,7 +17,7 @@ fn real_process_drains_both_pipes_and_preserves_failure() {
 }
 
 #[test]
-fn linux_cancellation_stops_descendants() {
+fn unix_cancellation_stops_descendants() {
     let fixture = tempfile::tempdir().unwrap();
     let marker = fixture.path().join("child-survived");
     let args = vec!["-c".into(),
