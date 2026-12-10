@@ -1,8 +1,8 @@
-LINKDROP 0.23.0 | Windows desktop downloader
+LINKDROP 0.24.0 | Windows desktop downloader
 ========================================
 
 BUILD AND RUN
-1. Extract the entire ZIP into a folder you own (e.g. Documents\Linkdrop-0.23.0).
+1. Extract the entire ZIP into a folder you own (e.g. Documents\Linkdrop-0.24.0).
 2. For a compiled release, double-click Linkdrop.exe. If building from source,
    double-click Build Linkdrop.cmd; it uses the Windows .NET Framework 4.x
    C# compiler. No Python or separate SDK needed.
@@ -370,7 +370,7 @@ VERSION 1.23 - Main-window action hierarchy
 - All media arguments, batch handling, dependency management and icon assets
   are unchanged. Recheck the UI at normal and high-DPI scaling on Windows.
 
-VERSION 0.23.0 — public Windows preview
+VERSION 0.24.0 — public Windows preview
 - One settings gear; System, Light and Dark in Settings > General.
 - Dependency manager in Settings, with confirmed-update notifications.
 - Manual GitHub release link; signed automatic updates are not implemented.
