@@ -38,6 +38,7 @@ fn query_catalog(winget:&Path,cancel:&AtomicBool,updates:bool)->Option<Vec<Strin
 }
 fn contains_id(lines:&[String],id:&str)->bool{lines.iter().any(|line|line.split_whitespace().any(|part|part.eq_ignore_ascii_case(id)))}
 fn verify_catalog(rows:&mut[ToolStatus],cancel:&AtomicBool){
+    if !cfg!(windows){return;}
     if let Some(w)=find("winget"){
         let installed=query_catalog(&w,cancel,false);let updates=query_catalog(&w,cancel,true);
         for t in rows.iter_mut(){
@@ -59,6 +60,7 @@ fn transfer(line:&str)->Option<(f64,f64)>{
     for i in 2..words.len().saturating_sub(2){if words[i]=="/"{let n=amount(words[i-2],words[i-1])?;let total=amount(words[i+1],words[i+2])?;if total>0.&&n>=0.&&n<=total{return Some((n,total))}}}None
 }
 pub fn install(tx:Sender,cancel:Arc<AtomicBool>,mut rows:Vec<ToolStatus>){
+    if !cfg!(windows){engine::send(&tx,Event::Finished("Install dependencies separately on Linux or macOS, then check again.".into(),false));return;}
     let Some(w)=find("winget") else{engine::send(&tx,Event::Finished("WinGet unavailable. Install Microsoft App Installer or the required tools manually.".into(),false));return};
     let targets:Vec<usize>=(0..3).filter(|&i|!rows[i].usable||rows[i].update).collect();
     for &i in &targets{rows[i].status="Pending".into();}
