@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.24.0 — Windows prerelease
+
+- Compact progress bar and right-aligned Cancel / Download controls on one row.
+- Remove redundant idle instruction and collapse unused details space.
+- General settings: label and description left, matching control right.
+
 ## 0.23.0 — Windows preview
 
 - Retain the approved flat chain icon, themes, download options and sequential mixed-site batches.
