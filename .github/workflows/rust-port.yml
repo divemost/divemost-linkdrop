@@ -1,20 +1,51 @@
-name: Rust core
+name: Rust Windows alpha
 on:
   push:
     branches: ['feat/rust-port']
     paths: ['rust/**', '.github/workflows/rust-port.yml']
-  pull_request:
-    paths: ['rust/**', '.github/workflows/rust-port.yml']
+  workflow_dispatch:
+    inputs:
+      publish_alpha:
+        description: 'Publish the tested Windows-only Rust alpha'
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+  build:
+    runs-on: windows-latest
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
       - run: rustc --version
-      - run: cargo test --manifest-path rust/linkdrop-core/Cargo.toml
+      - name: Test core
+        run: cargo test --manifest-path rust/linkdrop-core/Cargo.toml
+      - name: Build Windows desktop
+        run: cargo build --release --manifest-path rust/linkdrop-desktop/Cargo.toml
+      - name: Package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Compress-Archive -Path rust/linkdrop-desktop/target/release/Linkdrop.exe,rust/README.md,LICENSE,THIRD-PARTY-NOTICES.md -DestinationPath dist/Linkdrop-0.25.0-alpha.1-Rust-Windows-x64.zip
+          $hash = (Get-FileHash dist/Linkdrop-0.25.0-alpha.1-Rust-Windows-x64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  Linkdrop-0.25.0-alpha.1-Rust-Windows-x64.zip" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          Copy-Item rust/linkdrop-desktop/Cargo.lock dist/Cargo.lock
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rust-windows-alpha
+          path: dist/
+  release:
+    if: github.repository == 'divemost/divemost-linkdrop' && github.ref == 'refs/heads/feat/rust-port' && github.event_name == 'workflow_dispatch' && inputs.publish_alpha
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: rust-windows-alpha
+          path: dist/
+      - name: Publish Windows-only alpha
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v0.25.0-alpha.1 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title 'Linkdrop 0.25.0-alpha.1 — Rust Windows preview' --notes 'Experimental Rust/Iced Windows x64 preview. Read the Rust README for outstanding parity and security checks. Not production-ready; no signed self-updater.' dist/Linkdrop-0.25.0-alpha.1-Rust-Windows-x64.zip dist/SHA256SUMS.txt dist/Cargo.lock
