@@ -114,7 +114,7 @@ fn probe(i:usize,cancel:&AtomicBool)->ToolStatus{
     let mut seen=HashSet::new();let mut broken=None;
     for p in candidates(t.id){
         if cancel.load(Ordering::Acquire){break}
-        if !seen.insert(fs_key(&p)){continue}
+        if !seen.insert(if i==1{p.clone()}else{fs_key(&p)}){continue}
         if let Some(version)=probe_path(i,&p,cancel){
             t.path=Some(p);t.version=version;t.usable=true;t.status="Using existing installation — managed externally".into();return t
         }
