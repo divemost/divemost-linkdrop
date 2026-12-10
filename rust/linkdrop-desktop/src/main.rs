@@ -148,7 +148,7 @@ impl App {
         }
         self.status=if ready{"Ready to download"}else{"Required dependencies need attention"}.into();
         if !ready{self.detail="Open Settings > General > Manage dependencies.".into();}
-        let key=self.rows.iter().filter(|t|t.update).map(|t|format!("{}:{}",t.id,t.version)).collect::<Vec<_>>().join("|");
+        let key=self.rows.iter().filter(|t|t.update).map(|t|format!("{}:{}",t.id,t.update_key.as_deref().unwrap_or(&t.version))).collect::<Vec<_>>().join("|");
         if !key.is_empty()&&key!=self.notified&&self.page==Page::Main&&self.settings.setup_complete{self.page=Page::Notice;self.notified=key;}
     }
     fn tick(&mut self)->Task<Message>{
@@ -170,7 +170,7 @@ impl App {
         if disconnected&&self.worker.is_some(){self.worker=None;if let Some(k)=kind{self.finish(k,"Worker exited without a verified result.".into(),false)}}
         if self.worker.is_none(){if let Some(id)=self.close_after.take(){return window::close(id)}}
         if self.worker.is_none()&&self.page==Page::Main {
-            let key=self.rows.iter().filter(|t|t.update).map(|t|format!("{}:{}",t.id,t.version)).collect::<Vec<_>>().join("|");
+            let key=self.rows.iter().filter(|t|t.update).map(|t|format!("{}:{}",t.id,t.update_key.as_deref().unwrap_or(&t.version))).collect::<Vec<_>>().join("|");
             if !key.is_empty()&&key!=self.notified{self.notified=key;self.page=Page::Notice;}
         }
         Task::none()
@@ -281,19 +281,19 @@ impl App {
         }
         let elapsed=self.worker.as_ref().filter(|w|w.kind!=Kind::Media).map(|w|w.started.elapsed().as_secs());
         let stats=match elapsed{Some(v)=>format!("{}{}Elapsed {:02}:{:02}",self.dependency_detail,if self.dependency_detail.is_empty(){""}else{" · "},v/60,v%60),None=>self.dependency_detail.clone()};
-        let needs=self.rows.iter().any(|t|!t.usable||t.update);
+        let needs=self.rows.iter().any(dependencies::can_install);
         let first=!self.settings.setup_complete;
-        let mut page=column![text(if first{"Dependency setup"}else{"Manage dependencies"}).size(25),text(if cfg!(windows){"Required tools: yt-dlp, FFmpeg and Deno. Installation uses the current Windows user where possible."}else if cfg!(target_os="macos"){"Install yt-dlp, FFmpeg and Deno with Homebrew (brew install yt-dlp ffmpeg deno), then Check again. Existing tools are detected automatically."}else{"Install yt-dlp, FFmpeg (including ffprobe) and Deno on your system or in tools/ beside Linkdrop, then Check again."}).size(13).color(self.muted()),rows,
+        let mut page=column![text(if first{"Dependency setup"}else{"Manage dependencies"}).size(25),text("Existing yt-dlp, FFmpeg and Deno installations are reused. Only missing tools are installed for your user account; externally managed tools are never modified.").size(13).color(self.muted()),rows,
             text("Dependency details").size(15),container(scrollable(text(self.dependency_log.iter().cloned().collect::<Vec<_>>().join("\n")).size(12)).height(150)).padding(8).style(container::rounded_box),
             text(&self.dependency_status).size(15),progress_bar(0.0..=100.0,self.dependency_progress).height(8)].spacing(12);
         if !stats.is_empty(){page=page.push(text(stats).size(13).color(self.muted()));}
         let mut actions=row![fixed_action("Check again",(!self.busy()).then_some(Message::Check),false,116.),horizontal_space(),fixed_action(if self.busy(){"Cancel"}else{"Back"},if self.busy(){Some(Message::Cancel)}else{(!first).then_some(Message::Back)},false,100.)].spacing(8);
-        if cfg!(windows){actions=actions.push(fixed_action(if first{"Install dependencies"}else{"Install / update all"},(!self.busy()&&needs).then_some(Message::Install),true,200.));}
+        actions=actions.push(fixed_action(if first{"Install missing tools"}else{"Install / update managed"},(!self.busy()&&needs).then_some(Message::Install),true,210.));
         page.push(actions).into()
     }
     fn notice_page(&self)->Element<'_,Message>{
         let n=self.rows.iter().filter(|t|t.update).count();
-        column![text("Dependency updates available").size(24),text(format!("{n} confirmed update(s). Review and install the updates when convenient.")),row![horizontal_space(),fixed_action("Later",Some(Message::Later),false,100.),fixed_action("Review updates",Some(Message::ReviewUpdates),true,160.)].spacing(10)].spacing(20).into()
+        column![text("Dependency updates available").size(24),text(format!("{n} confirmed update(s). Review and install updates to Linkdrop-managed tools when convenient.")),row![horizontal_space(),fixed_action("Later",Some(Message::Later),false,100.),fixed_action("Review updates",Some(Message::ReviewUpdates),true,160.)].spacing(10)].spacing(20).into()
     }
 }
 fn main()->iced::Result {
