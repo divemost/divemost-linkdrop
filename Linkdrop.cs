@@ -292,17 +292,29 @@ sealed class MainWindow : Form {
             var general=new Panel{Dock=DockStyle.Fill,AutoScroll=true};pages.Controls.Add(general);
             Action<int> showSection=delegate(int selected){general.Visible=selected==0;sign.Visible=selected==1;tech.Visible=selected==2;generalTab.Active=selected==0;signTab.Active=selected==1;advancedTab.Active=selected==2;};
             generalTab.Click+=(a,b)=>showSection(0);signTab.Click+=(a,b)=>showSection(1);advancedTab.Click+=(a,b)=>showSection(2);showSection(0);
-            var gt=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=3,RowCount=1,Margin=Padding.Empty};
-            gt.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));gt.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,24));gt.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,50));gt.RowStyles.Add(new RowStyle(SizeType.AutoSize));general.Controls.Add(gt);
-            var generalLeft=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=1,RowCount=6,Margin=Padding.Empty};
-            generalLeft.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));foreach(int h in new[]{28,42,14,28,48,42})generalLeft.RowStyles.Add(new RowStyle(SizeType.Absolute,h));gt.Controls.Add(generalLeft,0,0);
-            var generalRight=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=1,RowCount=3,Margin=Padding.Empty};
-            generalRight.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));foreach(int h in new[]{28,42,42})generalRight.RowStyles.Add(new RowStyle(SizeType.Absolute,h));gt.Controls.Add(generalRight,2,0);
-            generalLeft.Controls.Add(LabelOf("Appearance",10,true),0,0);var theme=new RoundedCombo{AccessibleName="Appearance"};SetupCombo(theme,new[]{"System","Light","Dark"});theme.Margin=new Padding(0,4,0,4);theme.SelectedIndex=(int)UiTheme.Mode;generalLeft.Controls.Add(theme,0,1);
-            generalLeft.Controls.Add(LabelOf("Dependencies",10,true),0,3);var depStatus=LabelOf(dependencyStatus,10,false);depStatus.AutoEllipsis=false;UiTheme.Role(depStatus,"muted");generalLeft.Controls.Add(depStatus,0,4);
-            var manage=new RoundedButton();StyleButton(manage,"Manage dependencies…",false);manage.Margin=new Padding(0,3,0,4);generalLeft.Controls.Add(manage,0,5);
-            generalRight.Controls.Add(LabelOf("Linkdrop updates",10,true),0,0);var release=LabelOf("0.23.0 — Windows preview",10,false);release.AutoEllipsis=false;UiTheme.Role(release,"muted");generalRight.Controls.Add(release,0,1);
-            var releases=new RoundedButton();StyleButton(releases,"View GitHub releases…",false);releases.Margin=new Padding(0,3,0,4);generalRight.Controls.Add(releases,0,2);
+            // Settings list: description on the left, its control on the right.
+            var gt=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=3,RowCount=3,Margin=Padding.Empty,GrowStyle=TableLayoutPanelGrowStyle.FixedSize};
+            gt.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,60));gt.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,24));gt.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,40));
+            for(int i=0;i<3;i++)gt.RowStyles.Add(new RowStyle(SizeType.Absolute,80));general.Controls.Add(gt);
+            Action<int,string,Label,Control> addSetting=delegate(int row,string heading,Label description,Control control){
+                var textColumn=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=new Padding(0,8,0,8),TabStop=false};
+                textColumn.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+                textColumn.RowStyles.Add(new RowStyle(SizeType.Absolute,24));textColumn.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+                textColumn.Controls.Add(LabelOf(heading,10,true),0,0);
+                description.AutoEllipsis=false;description.TextAlign=ContentAlignment.TopLeft;UiTheme.Role(description,"muted");textColumn.Controls.Add(description,0,1);
+                gt.Controls.Add(textColumn,0,row);
+                control.TabIndex=row;
+                gt.Controls.Add(control,2,row);
+            };
+            var theme=new RoundedCombo{AccessibleName="Appearance"};SetupCombo(theme,new[]{"System","Light","Dark"});theme.SelectedIndex=(int)UiTheme.Mode;
+            theme.Dock=DockStyle.None;theme.Anchor=AnchorStyles.Left|AnchorStyles.Right;theme.Margin=Padding.Empty;
+            addSetting(0,"Appearance",LabelOf("Choose the colour theme.",10,false),theme);
+            var depStatus=LabelOf(dependencyStatus,10,false);
+            var manage=new RoundedButton();StyleButton(manage,"Manage dependencies…",false);manage.Margin=new Padding(0,22,0,22);
+            addSetting(1,"Dependencies",depStatus,manage);
+            var release=LabelOf("0.23.0 — Windows preview",10,false);
+            var releases=new RoundedButton();StyleButton(releases,"View GitHub releases…",false);releases.Margin=new Padding(0,22,0,22);
+            addSetting(2,"Linkdrop updates",release,releases);
             releases.Click+=(a,b)=>{try{using(var launched=Process.Start(new ProcessStartInfo("https://github.com/divemost/divemost-linkdrop/releases"){UseShellExecute=true})){} }catch{MessageBox.Show(d,"Could not open GitHub releases.");}};
             // Live status while the background check completes; dialog timer is owned by this form.
             var depTimer=new Timer{Interval=500};depTimer.Tick+=(a,b)=>{depStatus.Text=dependencyStatus;manage.Enabled=!dependencyScanRunning&&running==null&&batch==null;};depTimer.Start();d.Disposed+=(a,b)=>depTimer.Dispose();manage.Enabled=!dependencyScanRunning;
