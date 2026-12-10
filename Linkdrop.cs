@@ -115,7 +115,7 @@ sealed class MainWindow : Form {
     static readonly string[] ClientIds = {"default","android_vr","web_embedded","mweb","web","tv","ios","android"};
     static readonly string[] ClientLabels = {"Automatic (yt-dlp default)","Android VR","Embedded web","Mobile web","Web","TV","iOS","Android"};
     public MainWindow() {
-        Text = "Linkdrop 0.23.0"; Font = new Font("Segoe UI", 10f); ForeColor=ink;
+        Text = "Linkdrop 0.24.0"; Font = new Font("Segoe UI", 10f); ForeColor=ink;
         BackColor=UiTheme.Background; ClientSize=new Size(840, 590); MinimumSize=new Size(740, 520);
         AutoScaleMode=AutoScaleMode.Font; StartPosition=FormStartPosition.CenterScreen;
         var root=new TableLayoutPanel { Dock=DockStyle.None, Anchor=AnchorStyles.Top|AnchorStyles.Left, Padding=new Padding(26,22,26,18), ColumnCount=1, RowCount=14,AutoScroll=false,GrowStyle=TableLayoutPanelGrowStyle.FixedSize };
@@ -312,7 +312,7 @@ sealed class MainWindow : Form {
             var depStatus=LabelOf(dependencyStatus,10,false);
             var manage=new RoundedButton();StyleButton(manage,"Manage dependencies…",false);manage.Margin=new Padding(0,22,0,22);
             addSetting(1,"Dependencies",depStatus,manage);
-            var release=LabelOf("0.23.0 — Windows preview",10,false);
+            var release=LabelOf("0.24.0 — Windows preview",10,false);
             var releases=new RoundedButton();StyleButton(releases,"View GitHub releases…",false);releases.Margin=new Padding(0,22,0,22);
             addSetting(2,"Linkdrop updates",release,releases);
             releases.Click+=(a,b)=>{try{using(var launched=Process.Start(new ProcessStartInfo("https://github.com/divemost/divemost-linkdrop/releases"){UseShellExecute=true})){} }catch{MessageBox.Show(d,"Could not open GitHub releases.");}};
