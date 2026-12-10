@@ -1,3 +1,21 @@
 # Linkdrop
 
-Open-source Windows video and audio downloader. The initial source import is in progress. Licensed under GPL-3.0-or-later.
+Lightweight desktop video and audio downloader powered by yt-dlp, FFmpeg and Deno. Windows preview, with a Rust/Iced cross-platform port planned on `feat/rust-port`.
+
+## Windows preview (0.23.0)
+
+- Native WinForms interface; no web runtime or separate .NET SDK needed.
+- Single and sequential batch downloads, audio/video formats and quality selection.
+- Optional YouTube sign-in, used only after an eligible anonymous attempt fails or an explicit test.
+- First-run dependency setup and background dependency checks. Dependencies are obtained separately via WinGet.
+- One running instance per Windows user/session. Settings contains appearance and dependency management.
+
+Download only media you have permission to save. Site compatibility depends on yt-dlp; DRM-protected media is not supported.
+
+### Build and test
+
+Windows with .NET Framework 4.8 and the included Framework compiler: run `Run regression tests.cmd` and `Build Linkdrop.cmd`. See [README.txt](README.txt) for instructions and [AUDIT.md](AUDIT.md) for limitations and outstanding tests. This is a preview, not a fully validated release. The application currently links to GitHub Releases; a signed self-updater is not implemented.
+
+## License
+
+Linkdrop source is licensed under GNU GPL version 3 or (at your option) any later version, SPDX `GPL-3.0-or-later`. See [LICENSE](LICENSE) and [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

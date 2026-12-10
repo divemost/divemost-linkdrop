@@ -1,0 +1,61 @@
+name: Windows preview
+on:
+  push:
+    branches: [main]
+    tags: ['v0.23.0']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      publish_preview:
+        description: 'Publish the tested v0.23.0 prerelease from main'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Compile and run regression tests
+        shell: pwsh
+        run: |
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          $src = @('Linkdrop.cs','ToolWindow.cs','CookieFile.cs','BrowserProfiles.cs','Theme.cs','Controls.cs','LogScroll.cs','OperationSupport.cs')
+          $refs = @('/reference:System.dll','/reference:System.Core.dll','/reference:System.Drawing.dll','/reference:System.Windows.Forms.dll','/reference:System.Security.dll')
+          & $csc /nologo /codepage:65001 /target:exe /main:RegressionTests /out:Linkdrop.Tests.exe @refs @src RegressionTests.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & .\Linkdrop.Tests.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $csc /nologo /codepage:65001 /target:winexe /optimize+ /out:Linkdrop.exe /win32icon:Linkdrop.ico /resource:Linkdrop.png,Linkdrop.logo.png @refs @src
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Prepare preview package
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Compress-Archive -Path Linkdrop.exe,README.txt,LICENSE,THIRD-PARTY-NOTICES.md -DestinationPath dist/Linkdrop-0.23.0-Windows.zip
+          $hash = (Get-FileHash dist/Linkdrop-0.23.0-Windows.zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  Linkdrop-0.23.0-Windows.zip" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-preview
+          path: dist/
+  release:
+    if: github.repository == 'divemost/divemost-linkdrop' && (github.ref == 'refs/tags/v0.23.0' || (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish_preview))
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: windows-preview
+          path: dist/
+      - name: Publish preview (never overwrite an existing release)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create v0.23.0 --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --title 'Linkdrop 0.23.0 — Windows preview' --notes 'Windows preview. Automated compilation and regression tests passed; live GUI validation and code signing remain pending.' dist/Linkdrop-0.23.0-Windows.zip dist/SHA256SUMS.txt

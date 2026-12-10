@@ -1,0 +1,29 @@
+# Build products and downloaded dependencies
+*.exe
+*.dll
+*.pdb
+*.msi
+*.zip
+*.part
+*.partial
+/bin/
+/obj/
+/target/
+/tools/
+/dist/
+# Private and local state
+*.log
+*.key
+*.pem
+*.pfx
+.env
+.env.*
+*.sqlite
+*.sqlite3
+*cookies*.txt
+*cookies*.json
+*cookie-export*
+browser-preference.txt
+setup-v1.complete
+.vs/
+.idea/
