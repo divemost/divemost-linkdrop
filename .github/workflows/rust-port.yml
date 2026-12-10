@@ -1,0 +1,20 @@
+name: Rust core
+on:
+  push:
+    branches: ['feat/rust-port']
+    paths: ['rust/**', '.github/workflows/rust-port.yml']
+  pull_request:
+    paths: ['rust/**', '.github/workflows/rust-port.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - run: rustc --version
+      - run: cargo test --manifest-path rust/linkdrop-core/Cargo.toml
