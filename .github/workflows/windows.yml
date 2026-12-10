@@ -44,7 +44,7 @@ jobs:
           name: windows-preview
           path: dist/
   release:
-    if: github.repository == 'divemost/divemost-linkdrop' && (github.ref == 'refs/tags/v0.23.0' || (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish_preview))
+    if: github.repository == 'divemost/divemost-linkdrop' && (github.ref == 'refs/tags/v0.23.0' || (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && inputs.publish_preview) || (github.ref == 'refs/heads/main' && github.event_name == 'push' && github.event.head_commit.message == 'Publish Linkdrop 0.23.0 preview'))
     needs: build
     runs-on: ubuntu-latest
     permissions:

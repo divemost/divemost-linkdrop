@@ -3,8 +3,9 @@ LINKDROP 0.23.0 | Windows desktop downloader
 
 BUILD AND RUN
 1. Extract the entire ZIP into a folder you own (e.g. Documents\Linkdrop-0.23.0).
-2. Double-click Build Linkdrop.cmd. It builds Linkdrop.exe using the Windows
-   .NET Framework 4.x C# compiler, then opens the app. No Python or SDK needed.
+2. For a compiled release, double-click Linkdrop.exe. If building from source,
+   double-click Build Linkdrop.cmd; it uses the Windows .NET Framework 4.x
+   C# compiler. No Python or separate SDK needed.
 3. On first launch, setup verifies the required tools. If any are missing or
    unusable, choose Install dependencies. Linkdrop cannot open until all tools
    work. Closing setup exits Linkdrop. Installation requires confirmation.
