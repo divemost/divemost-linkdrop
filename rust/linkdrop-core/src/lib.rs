@@ -193,3 +193,7 @@ mod tests {
         assert_eq!(batch.summary(), "1 succeeded, 1 failed, 0 unfinished (2 total).");
     }
 }
+
+pub mod engine;
+pub mod dependencies;
+mod credentials;
