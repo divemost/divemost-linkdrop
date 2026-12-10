@@ -1,0 +1,74 @@
+name: Rust Linux development
+on:
+  push:
+    branches: ['feat/rust-port']
+    paths: ['rust/**', '.github/workflows/rust-linux-dev.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rust-linux-development-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install Linux build and display dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-0 \
+            libwayland-dev libgtk-3-dev libdbus-1-dev libudev-dev \
+            libvulkan1 mesa-vulkan-drivers libgl1-mesa-dri \
+            xvfb xauth xdotool openbox imagemagick dbus-x11 fonts-dejavu-core \
+            ffmpeg python3-venv
+      - name: Test core including native Linux process cancellation
+        run: cargo test --manifest-path rust/linkdrop-core/Cargo.toml
+      - name: Build native Linux desktop
+        run: cargo build --release --manifest-path rust/linkdrop-desktop/Cargo.toml
+      - name: Install real media tools in runner temporary storage
+        run: |
+          python3 -m venv "$RUNNER_TEMP/linkdrop-venv"
+          "$RUNNER_TEMP/linkdrop-venv/bin/pip" install 'yt-dlp==2026.12.6'
+          echo "$RUNNER_TEMP/linkdrop-venv/bin" >> "$GITHUB_PATH"
+          if ! command -v deno >/dev/null 2>&1; then
+            npm install --prefix "$RUNNER_TEMP/linkdrop-deno" 'deno@2.9.9'
+            echo "$RUNNER_TEMP/linkdrop-deno/node_modules/.bin" >> "$GITHUB_PATH"
+          fi
+      - name: Exercise actual GUI and local media pipeline
+        run: |
+          mkdir -p linux-evidence
+          {
+            rustc --version
+            yt-dlp --version
+            ffmpeg -version | head -n 1
+            deno --version
+          } > linux-evidence/versions.txt
+          xvfb-run -a -s '-screen 0 1280x900x24 -dpi 96' dbus-run-session -- bash -c '
+            openbox > linux-evidence/window-manager.log 2>&1 &
+            sleep 2
+            python3 -u rust/tests/linux_gui_smoke.py rust/linkdrop-desktop/target/release/Linkdrop linux-evidence
+          ' 2>&1 | tee linux-evidence/smoke.log
+        shell: bash
+      - name: Package Linux development binary
+        run: |
+          mkdir -p linux-dist
+          tar -czf linux-dist/Linkdrop-0.25.0-alpha.1-Linux-x64-dev.tar.gz \
+            -C rust/linkdrop-desktop/target/release Linkdrop \
+            -C "$GITHUB_WORKSPACE" LICENSE THIRD-PARTY-NOTICES.md rust/README.md
+          (cd linux-dist && sha256sum *.tar.gz > SHA256SUMS.txt)
+          cp rust/linkdrop-desktop/Cargo.lock linux-dist/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: linux-smoke-evidence
+          path: linux-evidence/
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rust-linux-x64-development
+          path: linux-dist/
