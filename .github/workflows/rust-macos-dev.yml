@@ -1,0 +1,69 @@
+name: Rust macOS development
+on:
+  push:
+    branches: ['feat/rust-port']
+    paths: ['rust/**', '.github/workflows/rust-macos-dev.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: rust-macos-development-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            arch: arm64
+            target: aarch64-apple-darwin
+          - runner: macos-15-intel
+            arch: x86_64
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '13.0'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/rust-target
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Confirm native architecture and toolchain
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          test "$(uname -m)" = "$EXPECTED_ARCH"
+          sw_vers
+          rustc --version
+          xcodebuild -version
+      - name: Test core and native Unix process lifecycle
+        run: cargo test --manifest-path rust/linkdrop-core/Cargo.toml
+      - name: Build native Iced desktop
+        run: cargo build --release --manifest-path rust/linkdrop-desktop/Cargo.toml
+      - name: Package native app and validate signature and architecture
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          python3 rust/scripts/package_macos.py "$CARGO_TARGET_DIR/release/Linkdrop" macos-dist --arch "$EXPECTED_ARCH"
+          (
+            cd macos-dist
+            shasum -a 256 ./*.zip > SHA256SUMS.txt
+          )
+          cp rust/linkdrop-desktop/Cargo.lock macos-dist/
+          {
+            sw_vers
+            file macos-dist/Linkdrop.app/Contents/MacOS/Linkdrop
+            lipo -archs macos-dist/Linkdrop.app/Contents/MacOS/Linkdrop
+            vtool -show-build macos-dist/Linkdrop.app/Contents/MacOS/Linkdrop
+            codesign -dv --verbose=2 macos-dist/Linkdrop.app 2>&1
+          } > macos-dist/build-info.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rust-macos-${{ matrix.arch }}-development
+          path: |
+            macos-dist/*.zip
+            macos-dist/SHA256SUMS.txt
+            macos-dist/Cargo.lock
+            macos-dist/build-info.txt
