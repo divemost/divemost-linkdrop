@@ -2,7 +2,7 @@
 
 Lightweight desktop video and audio downloader powered by yt-dlp, FFmpeg and Deno. Windows preview, with a Rust/Iced cross-platform port planned on `feat/rust-port`.
 
-## Windows preview (0.23.0)
+## Windows preview (0.24.0)
 
 - Native WinForms interface; no web runtime or separate .NET SDK needed.
 - Single and sequential batch downloads, audio/video formats and quality selection.
