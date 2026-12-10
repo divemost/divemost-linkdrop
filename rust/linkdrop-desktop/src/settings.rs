@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use directories::{ProjectDirs, UserDirs};
+use directories::{BaseDirs, ProjectDirs, UserDirs};
 use fs2::FileExt;
 use serde::{Deserialize,Serialize};
 use std::{fs::{self,File,OpenOptions},io::{self,Write},path::PathBuf};
@@ -12,7 +12,7 @@ pub struct Settings {
 }
 impl Default for Settings {
     fn default()->Self{
-        Self{theme:"System".into(),folder:UserDirs::new().and_then(|d|d.download_dir().map(|p|p.to_string_lossy().into_owned())).unwrap_or_default(),sign_in:"No sign-in fallback".into(),credential_path:String::new(),client:"Automatic".into(),alternative_clients:true,diagnostics:false,video_codec:"Automatic".into(),audio_codec:"Automatic".into(),setup_complete:false}
+        Self{theme:"System".into(),folder:UserDirs::new().and_then(|d|d.download_dir().map(|p|p.to_string_lossy().into_owned())).or_else(||BaseDirs::new().map(|d|d.home_dir().join("Downloads").to_string_lossy().into_owned())).unwrap_or_default(),sign_in:"No sign-in fallback".into(),credential_path:String::new(),client:"Automatic".into(),alternative_clients:true,diagnostics:false,video_codec:"Automatic".into(),audio_codec:"Automatic".into(),setup_complete:false}
     }
 }
 fn dir()->io::Result<PathBuf>{
