@@ -283,7 +283,7 @@ impl App {
         let stats=match elapsed{Some(v)=>format!("{}{}Elapsed {:02}:{:02}",self.dependency_detail,if self.dependency_detail.is_empty(){""}else{" · "},v/60,v%60),None=>self.dependency_detail.clone()};
         let needs=self.rows.iter().any(|t|!t.usable||t.update);
         let first=!self.settings.setup_complete;
-        let mut page=column![text(if first{"Dependency setup"}else{"Manage dependencies"}).size(25),text(if cfg!(windows){"Required tools: yt-dlp, FFmpeg and Deno. Installation uses the current Windows user where possible."}else{"Install yt-dlp, FFmpeg (including ffprobe) and Deno on your system or in tools/ beside Linkdrop, then Check again."}).size(13).color(self.muted()),rows,
+        let mut page=column![text(if first{"Dependency setup"}else{"Manage dependencies"}).size(25),text(if cfg!(windows){"Required tools: yt-dlp, FFmpeg and Deno. Installation uses the current Windows user where possible."}else if cfg!(target_os="macos"){"Install yt-dlp, FFmpeg and Deno with Homebrew (brew install yt-dlp ffmpeg deno), then Check again. Existing tools are detected automatically."}else{"Install yt-dlp, FFmpeg (including ffprobe) and Deno on your system or in tools/ beside Linkdrop, then Check again."}).size(13).color(self.muted()),rows,
             text("Dependency details").size(15),container(scrollable(text(self.dependency_log.iter().cloned().collect::<Vec<_>>().join("\n")).size(12)).height(150)).padding(8).style(container::rounded_box),
             text(&self.dependency_status).size(15),progress_bar(0.0..=100.0,self.dependency_progress).height(8)].spacing(12);
         if !stats.is_empty(){page=page.push(text(stats).size(13).color(self.muted()));}
