@@ -193,14 +193,19 @@ pub fn current(i:usize)->Result<Option<Installed>>{
 }
 pub fn install(c:&Client,i:usize,o:&Offer,tx:&Sender,cancel:&AtomicBool,probe:impl Fn(&Path)->bool)->Result<()>{
     let b=base(i)?;fs::create_dir_all(&b).map_err(err)?;
-    // The existing pointer remains unchanged until extraction, hashes and executable probes succeed.
-    let old=read_receipt(&b).ok().filter(|r|validated(i,&b,r).is_ok());
     let temp=tempfile::Builder::new().prefix("staging-").tempdir_in(&b).map_err(err)?;
     let archive=temp.path().join("download");
     download(c,o,&archive,tx,cancel)?;
+    activate_verified(i,&b,o,&archive,tx,cancel,probe)
+}
+fn activate_verified(i:usize,b:&Path,o:&Offer,archive:&Path,tx:&Sender,cancel:&AtomicBool,probe:impl Fn(&Path)->bool)->Result<()>{
+    // Verify the exact staged bytes again before extraction; do not execute
+    // unverified material even if the caller or staging directory is changed.
+    verify_download(fs::metadata(archive).map_err(err)?.len(),&hash_file(archive)?,o.size,&o.digest)?;
+    let old=read_receipt(b).ok().filter(|r|validated(i,b,r).is_ok());
     engine::send(tx,Event::Status(format!("Verifying and extracting {}…",IDS[i])));
-    let generation=tempfile::Builder::new().prefix("generation-").tempdir_in(&b).map_err(err)?;
-    let wanted=names(i);extract(o.source.format,&archive,generation.path(),&wanted,cancel)?;
+    let generation=tempfile::Builder::new().prefix("generation-").tempdir_in(b).map_err(err)?;
+    let wanted=names(i);extract(o.source.format,archive,generation.path(),&wanted,cancel)?;
     cancel_check(cancel)?;
     let mut files=BTreeMap::new();for n in &wanted{files.insert(n.clone(),hash_file(&generation.path().join(n))?);}
     if !probe(&generation.path().join(&wanted[0])){return Err("New executable failed its version check; previous installation retained.".into())}
@@ -243,6 +248,26 @@ mod tests{
         extract(Format::Raw,&raw,&out,&wanted,&flag).unwrap();
         assert_eq!(fs::read(out.join("tool")).unwrap(),b"fixture");
         assert!(extract(Format::Raw,&raw,&out,&wanted,&flag).is_err());
+    }
+    #[test]fn verified_activation_preserves_previous_on_failure_and_retires_on_success(){
+        let dir=tempfile::tempdir().unwrap();let base=dir.path().join("managed");fs::create_dir(&base).unwrap();
+        let archive=dir.path().join("source");let flag=AtomicBool::new(false);
+        let (tx,_rx)=std::sync::mpsc::sync_channel(64);
+        let make_offer=|bytes:&[u8]| Offer{tag:"test".into(),digest:format!("{:x}",Sha256::digest(bytes)),size:bytes.len() as u64,url:String::new(),source:source(0).unwrap()};
+        fs::write(&archive,b"version1").unwrap();
+        activate_verified(0,&base,&make_offer(b"version1"),&archive,&tx,&flag,|_|true).unwrap();
+        let previous=read_receipt(&base).unwrap();let path=validated(0,&base,&previous).unwrap();
+        assert_eq!(fs::read(&path).unwrap(),b"version1");
+        fs::write(&archive,b"version2").unwrap();
+        assert!(activate_verified(0,&base,&make_offer(b"version1"),&archive,&tx,&flag,|_|true).is_err());
+        assert!(activate_verified(0,&base,&make_offer(b"version2"),&archive,&tx,&flag,|_|false).is_err());
+        assert_eq!(read_receipt(&base).unwrap().folder,previous.folder);
+        assert_eq!(fs::read(&path).unwrap(),b"version1");
+        activate_verified(0,&base,&make_offer(b"version2"),&archive,&tx,&flag,|_|true).unwrap();
+        let next=read_receipt(&base).unwrap();
+        assert_ne!(next.folder,previous.folder);assert!(!path.exists());
+        let next_path=validated(0,&base,&next).unwrap();assert_eq!(fs::read(&next_path).unwrap(),b"version2");
+        fs::write(next_path,b"changed").unwrap();assert!(validated(0,&base,&next).is_err());
     }
     #[test]fn payload_size_and_digest_must_match(){
         let digest=format!("{:x}",Sha256::digest(b"fixture"));
