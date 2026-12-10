@@ -1,9 +1,14 @@
 [package]
 name = "linkdrop-core"
-version = "0.24.0-dev"
+version = "0.25.0-alpha.1"
 edition = "2021"
 license = "GPL-3.0-or-later"
 publish = false
 
 [dependencies]
 url = "2.5"
+
+tempfile = "3.15"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
