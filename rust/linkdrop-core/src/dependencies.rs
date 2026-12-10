@@ -55,7 +55,7 @@ fn scan_rows(tx:&Sender,cancel:&AtomicBool)->Vec<ToolStatus>{
 pub fn scan(tx:Sender,cancel:Arc<AtomicBool>){let rows=scan_rows(&tx,&cancel);let ok=tools(&rows).is_some();engine::send(&tx,Event::Finished(if ok{"Dependency check complete".into()}else{"Required dependencies need attention".into()},ok));}
 fn transfer(line:&str)->Option<(f64,f64)>{
     let line=line.replace('\r'," ");let words:Vec<&str>=line.split_whitespace().collect();
-    fn amount(v:&str,u:&str)->Option<f64>{let n=v.replace(',','.').parse::<f64>().ok()?;let scale=match u.to_ascii_lowercase().as_str(){"b"|"bytes"=>1.,"kb"|"kib"=>1024.,"mb"|"mib"=>1048576.,"gb"|"gib"=>1073741824.,_=>return None};Some(n*scale)}
+    fn amount(v:&str,u:&str)->Option<f64>{let n=v.replace(',',".").parse::<f64>().ok()?;let scale=match u.to_ascii_lowercase().as_str(){"b"|"bytes"=>1.,"kb"|"kib"=>1024.,"mb"|"mib"=>1048576.,"gb"|"gib"=>1073741824.,_=>return None};Some(n*scale)}
     for i in 2..words.len().saturating_sub(2){if words[i]=="/"{let n=amount(words[i-2],words[i-1])?;let total=amount(words[i+1],words[i+2])?;if total>0.&&n>=0.&&n<=total{return Some((n,total))}}}None
 }
 pub fn install(tx:Sender,cancel:Arc<AtomicBool>,mut rows:Vec<ToolStatus>){
