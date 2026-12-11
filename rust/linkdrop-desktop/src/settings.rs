@@ -31,7 +31,7 @@ fn load_from(d:&Path)->io::Result<Settings>{
     match read_settings(&primary){
         Ok(s)=>Ok(s),
         Err(e)=>match read_settings(&backup){
-            Ok(s)=>Ok(s),
+            Ok(mut s)=>{s.sign_in="No sign-in fallback".into();s.credential_path.clear();Ok(s)},
             Err(b) if e.kind()==io::ErrorKind::NotFound&&b.kind()==io::ErrorKind::NotFound=>Ok(Settings::default()),
             Err(_)=>Err(e)
         }
