@@ -30,7 +30,7 @@ enum Message {
     Folder(String), Browse, PickFolder(Option<PathBuf>), Start, Cancel, ToggleDetails,
     ShowSettings, Tab(usize), Theme(String), SignIn(String), Credential(String), BrowseCredential, PickCredential(Option<PathBuf>),
     Client(String), Alternative(bool), Diagnostics(bool), VideoCodec(String), AudioCodec(String),
-    Save, Back, Inspect, Test, Dependencies, Check, ReleasePage, DependencyLink(&'static str), UpgradeDependency(usize),
+    Save, Back, Inspect, Test, Dependencies, Check, ReleasePage, DependencyLink(&'static str), UpgradeDependency(usize), ApproveDependency(usize), ApproveManager,
 }
 struct App {
     _lock:std::fs::File, settings:Settings, draft:Settings, page:Page, tab:usize,
@@ -38,7 +38,7 @@ struct App {
     rows:Vec<ToolStatus>, worker:Option<Worker>, details:bool, log:VecDeque<String>,
     status:String, detail:String, progress:f32, dependency_log:VecDeque<String>, dependency_status:String,
     dependency_detail:String, dependency_progress:f32, close_after:Option<window::Id>, system_dark:bool,
-    logo:image::Handle,
+    logo:image::Handle, manager_approval:Option<linkdrop_core::trust::Identity>,
 }
 fn rgb(h:u32)->Color {Color::from_rgb8((h>>16) as u8,(h>>8) as u8,h as u8)}
 fn options(v:&[&str])->Vec<String>{v.iter().map(|s|s.to_string()).collect()}
@@ -66,7 +66,7 @@ impl App {
         let mut a=Self{_lock:lock,folder:settings.folder.clone(),draft:settings.clone(),settings,page:if first{Page::Dependencies}else{Page::Main},tab:0,
             links:String::new(),content:CONTENT[0].into(),format:VIDEO[0].into(),quality:RESOLUTION[0].into(),rows:dependencies::empty(),worker:None,details:false,
             log:VecDeque::new(),status:"Checking required tools…".into(),detail:String::new(),progress:0.,dependency_log:VecDeque::new(),dependency_status:"Checking dependencies…".into(),dependency_detail:String::new(),dependency_progress:0.,close_after:None,
-            system_dark:matches!(dark_light::detect(),dark_light::Mode::Dark),logo:image::Handle::from_bytes(include_bytes!("../../../Linkdrop.png").as_slice())};
+            manager_approval:None,system_dark:matches!(dark_light::detect(),dark_light::Mode::Dark),logo:image::Handle::from_bytes(include_bytes!("../../../Linkdrop.png").as_slice())};
         a.scan();a
     }
     fn dark(&self)->bool{match self.settings.theme.as_str(){"Light"=>false,"Dark"=>true,_=>self.system_dark}}
@@ -92,8 +92,21 @@ impl App {
     }
     fn scan(&mut self){
         if self.busy(){return}
-        self.dependency_status="Checking dependencies…".into();self.dependency_progress=0.;self.dependency_detail.clear();self.dependency_log.clear();self.rows=dependencies::empty();
+        self.dependency_status="Checking dependencies…".into();self.dependency_progress=0.;self.dependency_detail.clear();self.dependency_log.clear();self.rows=dependencies::empty();self.manager_approval=None;
         self.launch(Kind::Scan,dependencies::scan);
+    }
+    fn approve_executables(&mut self,ids:Vec<linkdrop_core::trust::Identity>){
+        if self.busy()||ids.is_empty(){return}
+        let mut description=String::from("Approve these exact executable files only if you recognize their installation source. They will run with your user permissions. Linkdrop checks their SHA-256 identity, not their publisher signature. Changed files require approval again.\n\n");
+        for id in &ids{
+            description.push_str(&format!("Selected: {}\nResolved: {}\nSHA-256: {}\n\n",id.path.display(),id.resolved.display(),id.sha256));
+        }
+        let answer=rfd::MessageDialog::new().set_title("Approve dependency executable").set_description(description).set_buttons(rfd::MessageButtons::YesNo).show();
+        if answer!=rfd::MessageDialogResult::Yes{return}
+        match linkdrop_core::trust::approve(&ids){
+            Ok(())=>self.scan(),
+            Err(_)=>self.dependency_detail="Executable identity changed or approval could not be saved. Check again.".into()
+        }
     }
     fn upgrade_dependency(&mut self,index:usize){
         if self.busy(){return}
@@ -172,6 +185,7 @@ impl App {
                 Event::Status(s)=>{if dep{self.dependency_status=s;self.dependency_progress=0.;self.dependency_detail.clear()}else{self.status=s;self.progress=0.;self.detail.clear()}},
                 Event::Progress(p,d)=>{if dep{self.dependency_progress=p;self.dependency_detail=d}else{self.status="Downloading…".into();self.progress=p;self.detail=d}},
                 Event::ToolState(rows)=>self.rows=rows,
+                Event::ManagerApproval(id)=>self.manager_approval=id,
                 Event::Finished(s,ok)=>{self.worker=None;if let Some(k)=kind{self.finish(k,s,ok)}}
             }
         }
@@ -205,6 +219,8 @@ impl App {
             Message::Dependencies=>{self.page=Page::Dependencies;self.scan()},
             Message::Check=>self.scan(),
             Message::UpgradeDependency(index)=>self.upgrade_dependency(index),
+            Message::ApproveDependency(index)=>{if let Some(row)=self.rows.get(index){self.approve_executables(row.approval.clone());}},
+            Message::ApproveManager=>{if let Some(id)=self.manager_approval.clone(){self.approve_executables(vec![id]);}},
             Message::DependencyLink(url)=>{if let Err(e)=open::that(url){self.dependency_detail=format!("Could not open GitHub: {e}");}},
             Message::ReleasePage=>{if let Err(e)=open::that(RELEASES){self.detail=format!("Could not open GitHub: {e}");}}
         }
@@ -296,18 +312,23 @@ impl App {
             ].spacing(3).width(Length::Fill);
             if let Some(path)=&t.path{info=info.push(text(path.display().to_string()).size(11).color(self.muted()));}
             let mut controls=row![];
+            if !t.approval.is_empty(){controls=controls.push(fixed_action("Approve…",(!self.busy()).then_some(Message::ApproveDependency(index)),false,110.));}
             if t.package.is_some(){
                 controls=controls.push(fixed_action("Update",(!self.busy()&&t.update==linkdrop_core::package_updates::Update::Available).then_some(Message::UpgradeDependency(index)),false,90.));
             }
             controls=controls.push(fixed_action("GitHub ↗",Some(Message::DependencyLink(url)),false,110.));
             rows=rows.push(row![info,controls.spacing(8)].spacing(16).align_y(iced::Alignment::Center));
         }
+        if let Some(id)=&self.manager_approval{
+            let info=column![text("Optional package manager").size(15),text(id.path.display().to_string()).size(11).color(self.muted()),text("Approve to enable package-manager update checks.").size(13).color(self.muted())].spacing(3).width(Length::Fill);
+            rows=rows.push(row![info,fixed_action("Approve…",(!self.busy()).then_some(Message::ApproveManager),false,110.)].spacing(16).align_y(iced::Alignment::Center));
+        }
         let elapsed=self.worker.as_ref().map(|w|w.started.elapsed().as_secs());
         let stats=match elapsed{Some(v)=>format!("{}{}Elapsed {:02}:{:02}",self.dependency_detail,if self.dependency_detail.is_empty(){""}else{" · "},v/60,v%60),None=>self.dependency_detail.clone()};
         let first=!self.settings.setup_complete;
         let instructions=if cfg!(windows){"WinGet packages can be updated here when ownership is verified."}else{"Homebrew packages can be updated here when ownership is verified."};
         let mut page=column![text(if first{"Dependency setup"}else{"Manage dependencies"}).size(25),
-            text("Linkdrop reuses installed yt-dlp, FFmpeg (including FFprobe) and Deno. Install missing tools yourself. Other installations are updated manually.").size(13).color(self.muted()),
+            text("Linkdrop reuses installed tools. Approve recognized executables before first use or after replacement. Install missing tools yourself.").size(13).color(self.muted()),
             text(instructions).size(13).color(self.muted()),rows,
             text("Dependency details").size(15),container(scrollable(text(self.dependency_log.iter().cloned().collect::<Vec<_>>().join("\n")).size(12)).height(150)).padding(8).style(container::rounded_box),
             text(&self.dependency_status).size(15),progress_bar(0.0..=100.0,self.dependency_progress).height(8)].spacing(12);
