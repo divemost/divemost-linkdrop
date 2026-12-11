@@ -88,7 +88,7 @@ impl Outcome{
     }
 }
 #[derive(Debug,Clone)]
-pub enum Event { Status(String), Progress(f32,String), Log(String), Finished(String,bool), ToolState(Vec<crate::dependencies::ToolStatus>) }
+pub enum Event { Status(String), Progress(f32,String), Log(String), Finished(String,bool), ToolState(Vec<crate::dependencies::ToolStatus>), ManagerApproval(Option<crate::trust::Identity>) }
 pub type Sender=mpsc::SyncSender<Event>;
 pub fn redact_log(line:&str)->String{
     let clean:String=line.chars().filter(|c|!c.is_control()||*c=='\t').take(4096).collect();
@@ -220,9 +220,16 @@ pub fn run_batch(mut r:Request,tx:Sender,cancel:Arc<AtomicBool>){
             let mut index=0;
             let success=loop{
                 let client=&clients[index];
+                // Check the exact approved identities again before every
+                // attempt, before opening any browser credentials.
+                let ffprobe=r.tools.ffmpeg.parent().ok_or("Invalid FFmpeg directory.")?.join(if cfg!(windows){"ffprobe.exe"}else{"ffprobe"});
+                for path in [&r.tools.ytdlp,&r.tools.ffmpeg,&ffprobe,&r.tools.deno]{
+                    crate::trust::require(path).map_err(|_|"Dependency changed or is not approved. Recheck Manage dependencies.")?;
+                }
                 let prepared=if active_auth{Some(crate::credentials::Prepared::new(r.auth.as_ref().ok_or("No sign-in selected.")?)?)}else{None};
                 let auth=prepared.as_ref().map(|p|&p.auth);
                 let args=arguments(&r,&link,auth,client);
+                crate::trust::require(&r.tools.ytdlp).map_err(|_|"yt-dlp changed before launch. Recheck Manage dependencies.")?;
                 let result=run_process(&r.tools.ytdlp,&args,&cancel,if r.purpose==Purpose::Download{None}else{Some(Duration::from_secs(120))},|line|{
                     // Authenticated logs are suppressed: they may expose local credential paths.
                     if let Some(p)=line.strip_prefix("LINKDROP:"){
