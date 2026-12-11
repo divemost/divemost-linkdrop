@@ -4,7 +4,7 @@ Experimental Rust/Iced port. Windows x64 is the public alpha target; Linux x64 a
 
 ## Required dependencies
 
-Linkdrop is distributed without yt-dlp, FFmpeg, FFprobe or Deno. Install and maintain these tools yourself. Linkdrop checks existing installations, displays their versions and links to the projects; it never installs, downloads, upgrades or removes dependency executables.
+Linkdrop is distributed without yt-dlp, FFmpeg, FFprobe or Deno. Install and maintain these tools yourself. Linkdrop checks existing installations, displays their versions and links to the projects. It never installs missing dependencies or distributes binaries. You can explicitly approve upgrades of existing, verified WinGet or Homebrew packages from the dependency manager.
 
 - [yt-dlp](https://github.com/yt-dlp/yt-dlp) — [releases](https://github.com/yt-dlp/yt-dlp/releases)
 - [FFmpeg and FFprobe](https://github.com/FFmpeg/FFmpeg) — [binary download instructions](https://ffmpeg.org/download.html)
@@ -34,7 +34,9 @@ Homebrew is not a runtime requirement if the tools are installed by another meth
 
 ### Linux
 
-Use your distribution's package manager or trusted upstream downloads. Package versions and names vary by distribution. For Debian/Ubuntu, for example:
+Homebrew is the recommended optional integration for in-app dependency upgrades, including on immutable desktops such as Bazzite. Install it from [brew.sh](https://brew.sh) if desired, then run `brew install yt-dlp ffmpeg deno` **only for missing tools**. Existing distribution-installed tools remain usable; do not install duplicate Homebrew copies just to enable the Update button.
+
+Alternatively, use your distribution's package manager or trusted upstream downloads. Package versions and names vary by distribution. For Debian/Ubuntu, for example:
 
 ```sh
 sudo apt install yt-dlp ffmpeg
@@ -48,7 +50,8 @@ Install Deno using its [official installation instructions](https://docs.deno.co
 - A working installation is reused; missing or broken executables are reported. FFmpeg and FFprobe must have matching versions in the same directory.
 - Arbitrary custom locations are not scanned. Add such tools to PATH or place them in a `tools/` folder next to Linkdrop (beside the .app bundle on macOS).
 - The first successful verification is remembered. Subsequent startups verify tools in the background. Downloads require all tools to be verified. Use Settings > General > Manage dependencies > Check again after installing or updating them.
-- Use the original installation method to update dependencies. The manager does not check remote tool releases or report that a version is up to date; it checks local executable readiness only.
+- Use the original installation method. For an executable verified to belong to a supported WinGet portable package or Homebrew formula, the manager offers an Update button. It checks the package manager's reported catalog status, not independent upstream release versions. Homebrew metadata may need refreshing with `brew update`; WinGet source or ownership uncertainty is reported conservatively.
+- Updates are individually approved and target the exact existing package; the package manager may also upgrade dependencies or request authorization. Linkdrop does not elevate itself, install a package manager, modify PATH, run system-wide upgrades or terminate an active package transaction. APT, DNF, Pacman, Scoop, Chocolatey and standalone installations can be detected but must be updated externally in this version. Some WinGet installation layouts cannot be reliably associated with their package and remain manual.
 
 ## Build from source
 
