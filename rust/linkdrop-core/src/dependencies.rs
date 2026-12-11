@@ -94,6 +94,27 @@ fn identities(i:usize,path:&Path)->Option<Vec<Identity>>{
     }
     Some(ids)
 }
+// Minimum Deno version required by the current yt-dlp EJS runtime.
+fn deno_supported(version:&str)->bool{
+    let Some(core)=version.split('+').next()else{return false};
+    if core.contains('-'){return false}
+    let mut numbers=core.split('.');
+    let parsed=(||Some((numbers.next()?.parse::<u32>().ok()?,numbers.next()?.parse::<u32>().ok()?,numbers.next()?.parse::<u32>().ok()?)))();
+    parsed.is_some_and(|v|v>=(2,3,0))&&numbers.next().is_none()
+}
+fn table_has(lines:&[String],name:&str)->bool{
+    lines.iter().any(|line|{
+        let mut words=line.split_whitespace();
+        words.next().is_some_and(|flags|!flags.is_empty()&&flags.bytes().all(|b|b.is_ascii_uppercase()||b==b'.'))&&
+        words.next().is_some_and(|names|names.split(',').any(|n|n==name))
+    })
+}
+fn ffmpeg_capabilities(encoders:&[String],muxers:&[String])->bool{
+    // All offered audio conversions and video container operations must be
+    // supported by this build; no silent substitution with another binary.
+    ["aac","libmp3lame","libopus","flac","pcm_s16le"].iter().all(|n|table_has(encoders,n))&&
+    ["mp4","matroska","mp3","ipod","opus","flac","wav"].iter().all(|n|table_has(muxers,n))
+}
 fn probe_path(i:usize,path:&Path,cancel:&AtomicBool,require_approval:bool)->Option<String>{
     if cancel.load(Ordering::Acquire)||!is_executable(path){return None}
     let mut args=vec![SPECS[i].2.to_owned()];
@@ -114,8 +135,9 @@ fn probe_path(i:usize,path:&Path,cancel:&AtomicBool,require_approval:bool)->Opti
     })?;
     if i==0{
         let help=run(path,&["--ignore-config".into(),"--no-plugin-dirs".into(),"--help".into()])?;
-        if !help.success||!["--no-js-runtimes","--no-remote-components","--progress-template","--no-plugin-dirs"].iter().all(|flag|help.captured.iter().any(|line|line.contains(flag))){return None}
+        if !help.success||!["--no-js-runtimes","--no-remote-components","--progress-template","--no-plugin-dirs","--no-simulate","--print"].iter().all(|flag|help.captured.iter().any(|line|line.contains(flag))){return None}
     }
+    if i==2&&!deno_supported(&version){return None}
     if i==1{
         // yt-dlp uses --ffmpeg-location pointing at this directory. Do not mix
         // FFmpeg with an unrelated FFprobe installation elsewhere on PATH.
@@ -125,6 +147,9 @@ fn probe_path(i:usize,path:&Path,cancel:&AtomicBool,require_approval:bool)->Opti
         if !result.success{return None}
         let matching=result.captured.iter().any(|s|s.strip_prefix("ffprobe version ").and_then(|v|v.split_whitespace().next()).is_some_and(|v|v==version));
         if !matching{return None}
+        let encoders=run(path,&["-hide_banner".into(),"-encoders".into()])?;
+        let muxers=run(path,&["-hide_banner".into(),"-muxers".into()])?;
+        if !encoders.success||!muxers.success||!ffmpeg_capabilities(&encoders.captured,&muxers.captured){return None}
     }
     Some(version)
 }
@@ -152,7 +177,7 @@ fn probe(i:usize,cancel:&AtomicBool)->ToolStatus{
         t.path=Some(path);t.approval=ids;t.status="Executable approval required".into();return t
     }
     t.path=broken;
-    t.status=if cancel.load(Ordering::Acquire){"Check cancelled"}else if t.path.is_some(){"Existing installation unusable — repair externally"}else{"Not installed"}.into();
+    t.status=if cancel.load(Ordering::Acquire){"Check cancelled"}else if t.path.is_some(){"Installed but incompatible or unusable — check requirements"}else{"Not installed"}.into();
     t
 }
 #[cfg(test)]
@@ -241,7 +266,7 @@ pub fn upgrade(tx:Sender,index:usize,expected:Package){
         let bad=dir.path().join("bad");let good=dir.path().join("good");
         std::fs::create_dir(&bad).unwrap();std::fs::create_dir(&good).unwrap();
         let broken=bad.join("ffmpeg");let working=good.join("ffmpeg");
-        fixture(&broken,"ffmpeg version 9.1");fixture(&working,"ffmpeg version 9.1");
+        fixture(&broken,"ffmpeg version 9.1");fixture(&working,"ffmpeg version 9.1\n A..... aac\n A..... libmp3lame\n A..... libopus\n A..... flac\n A..... pcm_s16le\n .E mp4\n .E matroska\n .E mp3\n .E ipod\n .E opus\n .E flac\n .E wav");
         fixture(&good.join("ffprobe"),"ffprobe version 9.1");
         let (found,first_bad)=probe_external(1,vec![broken.clone(),working.clone()],&AtomicBool::new(false));
         assert_eq!(found,Some((working,"9.1".into())));assert_eq!(first_bad,Some(broken));
@@ -251,6 +276,17 @@ pub fn upgrade(tx:Sender,index:usize,expected:Package){
         let dir=tempfile::tempdir().unwrap();let path=dir.path().join("ffmpeg");
         fixture(&path,"ffmpeg version 9.1");fixture(&dir.path().join("ffprobe"),"ffprobe version 8.1");
         assert!(probe_path(1,&path,&AtomicBool::new(false),false).is_none());
+    }
+    #[test]fn deno_minimum_version(){
+        for v in ["2.3.0","2.3.1","3.0.0","2.4.0+build"]{assert!(deno_supported(v),"{v}");}
+        for v in ["1.99.0","2.2.99","2.3.0-rc.1","2.3","2.3.0.extra","unknown"]{assert!(!deno_supported(v),"{v}");}
+    }
+    #[test]fn ffmpeg_capability_table_is_exact(){
+        let encoders=[" A..... aac"," A..... libmp3lame"," A..... libopus"," A..... flac"," A..... pcm_s16le"].map(str::to_owned);
+        let muxers=[" E mp4"," E matroska"," E mp3"," E ipod"," E opus"," E flac"," E wav"].map(str::to_owned);
+        assert!(ffmpeg_capabilities(&encoders,&muxers));
+        assert!(!ffmpeg_capabilities(&encoders[..4],&muxers));
+        assert!(!table_has(&[" A..... libmp3lame_other".into()],"libmp3lame"));
     }
     #[test]fn missing_tools_are_not_ready(){
         let rows=empty();assert!(tools(&rows).is_none());
