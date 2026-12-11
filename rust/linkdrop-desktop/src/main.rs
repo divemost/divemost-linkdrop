@@ -98,6 +98,7 @@ impl App {
     fn upgrade_dependency(&mut self,index:usize){
         if self.busy(){return}
         let Some(tool)=self.rows.get(index)else{return};
+        if tool.update!=linkdrop_core::package_updates::Update::Available{return}
         let Some(package)=tool.package.clone()else{return};
         let answer=rfd::MessageDialog::new()
             .set_title("Update dependency")
@@ -295,7 +296,7 @@ impl App {
             ].spacing(3).width(Length::Fill);
             let mut controls=row![];
             if t.package.is_some(){
-                controls=controls.push(fixed_action("Update",(!self.busy()).then_some(Message::UpgradeDependency(index)),false,90.));
+                controls=controls.push(fixed_action("Update",(!self.busy()&&t.update==linkdrop_core::package_updates::Update::Available).then_some(Message::UpgradeDependency(index)),false,90.));
             }
             controls=controls.push(fixed_action("GitHub ↗",Some(Message::DependencyLink(url)),false,110.));
             rows=rows.push(row![info,controls.spacing(8)].spacing(16).align_y(iced::Alignment::Center));
