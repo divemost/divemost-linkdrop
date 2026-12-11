@@ -1,7 +1,7 @@
-name: Dependency discovery and package updates validation
+name: Rust remediation validation
 on:
   push:
-    branches: ['feat/managed-dependencies', 'fix/rust-security-remediation']
+    branches: ['fix/rust-security-remediation']
     paths: ['rust/**', '.github/workflows/managed-dependencies.yml']
   pull_request:
     branches: ['feat/rust-port', 'feat/managed-dependencies']
@@ -9,30 +9,77 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: managed-dependencies-${{ github.ref }}
+  group: rust-remediation-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  resolve:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Resolve one candidate lockfile for all CI targets
+        shell: bash
+        run: |
+          if [ ! -f Cargo.lock ]; then
+            cargo +1.100.1 generate-lockfile
+            echo "::warning::Candidate lockfile must be committed and reviewed before merging or releasing."
+          fi
+          cargo +1.100.1 metadata --locked --format-version 1 > dependency-inventory.json
+          python3 -c 'import base64; from pathlib import Path; s=base64.b64encode(Path("Cargo.lock").read_bytes()).decode(); print("\n".join("LOCKDATA:"+s[i:i+200] for i in range(0,len(s),200)))'
+          sha256sum Cargo.lock
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rust-workspace-lock
+          path: |
+            rust/Cargo.lock
+            rust/dependency-inventory.json
   verify:
+    needs: resolve
     strategy:
       fail-fast: false
       matrix:
         os: [windows-latest, ubuntu-24.04, macos-15, macos-15-intel]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: rust-workspace-lock
+          path: rust/
       - name: Install Linux build prerequisites
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libxkbcommon-dev libwayland-dev libgtk-3-dev libdbus-1-dev libudev-dev
-      - name: Check native toolchain
-        run: rustc --version
-      - name: Test core, executable discovery, package-update arguments and process lifecycle
-        run: cargo test --manifest-path rust/linkdrop-core/Cargo.toml
-      - name: Test desktop and settings recovery
-        run: cargo test --manifest-path rust/linkdrop-desktop/Cargo.toml
-      - name: Link desktop executable
-        run: cargo build --manifest-path rust/linkdrop-desktop/Cargo.toml
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Test core and desktop with identical dependency resolution
+        run: cargo +1.100.1 test --locked --manifest-path rust/Cargo.toml --workspace
+      - name: Link native desktop executable
+        run: cargo +1.100.1 build --locked --manifest-path rust/Cargo.toml -p linkdrop-desktop
+  security:
+    needs: resolve
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: rust-workspace-lock
+          path: rust/
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Install fixed audit tool
+        run: cargo +1.100.1 install cargo-audit --version 0.22.0 --locked
+      - name: Audit resolved dependencies
+        working-directory: rust
+        run: cargo audit --deny warnings
