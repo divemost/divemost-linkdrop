@@ -61,8 +61,7 @@ fn field<'a>(label:&str,control:Element<'a,Message>)->Element<'a,Message>{
     column![text(label.to_owned()).size(13),control].spacing(5).width(Length::Fill).into()
 }
 impl App {
-    fn new(lock:std::fs::File)->Self{
-        let settings=settings::load();
+    fn new(lock:std::fs::File,settings:Settings)->Self{
         let first=!settings.setup_complete;
         let mut a=Self{_lock:lock,folder:settings.folder.clone(),draft:settings.clone(),settings,page:if first{Page::Dependencies}else{Page::Main},tab:0,
             links:String::new(),content:CONTENT[0].into(),format:VIDEO[0].into(),quality:RESOLUTION[0].into(),rows:dependencies::empty(),worker:None,details:false,
@@ -156,7 +155,7 @@ impl App {
             else{self.page=Page::Main;}
         }
         self.status=if ready{"Ready to download"}else{"Required dependencies need attention"}.into();
-        if !ready{self.detail="Open Settings > General > Manage dependencies.".into();}
+        if !ready{self.detail="Open Settings > General > Manage dependencies.".into();}else if self.detail=="Open Settings > General > Manage dependencies."{self.detail.clear();}
 
     }
     fn tick(&mut self)->Task<Message>{
@@ -316,8 +315,11 @@ impl App {
 }
 fn main()->iced::Result {
     let lock=match settings::instance_lock(){Ok(f)=>f,Err(_)=>{let _=rfd::MessageDialog::new().set_title("Linkdrop").set_description("Linkdrop is already running, or its settings directory is unavailable.").show();return Ok(())}};
+    let settings=match settings::load(){Ok(s)=>s,Err(_)=>{
+        let _=rfd::MessageDialog::new().set_title("Linkdrop").set_description("Settings could not be read and no valid backup is available. The original files have been preserved. Repair or move the settings files before restarting.").show();return Ok(())
+    }};
     iced::application(concat!("Linkdrop ", env!("CARGO_PKG_VERSION")),App::update,App::view)
         .theme(App::theme).subscription(App::subscription)
         .window(window::Settings{size:Size::new(840.,540.),min_size:Some(Size::new(700.,480.)),exit_on_close_request:false,..Default::default()})
-        .run_with(move||(App::new(lock),Task::none()))
+        .run_with(move||(App::new(lock,settings),Task::none()))
 }
