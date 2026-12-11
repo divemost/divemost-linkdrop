@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Typed media arguments and bounded process execution. No shell is used.
 use crate::{is_direct_youtube, Batch};
-use std::{io::{self, BufRead, BufReader, Read}, path::{Path, PathBuf}, process::{Child, Command, Stdio}, sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc}, thread, time::{Duration, Instant}};
+use std::{io::{self, BufRead, BufReader, Read}, path::{Path, PathBuf}, process::{Command, Stdio}, sync::{atomic::{AtomicBool, Ordering}, mpsc, Arc}, thread, time::{Duration, Instant}};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Content { VideoAudio, VideoOnly, AudioOnly }
@@ -90,7 +90,17 @@ impl Outcome{
 #[derive(Debug,Clone)]
 pub enum Event { Status(String), Progress(f32,String), Log(String), Finished(String,bool), ToolState(Vec<crate::dependencies::ToolStatus>) }
 pub type Sender=mpsc::SyncSender<Event>;
-pub fn log(tx:&Sender,line:String){let _=tx.try_send(Event::Log(line));}
+pub fn redact_log(line:&str)->String{
+    let clean:String=line.chars().filter(|c|!c.is_control()||*c=='\t').take(4096).collect();
+    let lower=clean.to_ascii_lowercase();
+    // Conservative whole-line redaction prevents leaking credentials embedded in
+    // URLs, headers, verbose command lines or upstream diagnostic output.
+    if ["://","authorization:","proxy-authorization","cookie","set-cookie","bearer ","token=","password=","signature=","[debug] command-line config","[debug] proxy map"].iter().any(|needle|lower.contains(needle)){
+        return "[Sensitive diagnostic omitted]".into()
+    }
+    clean
+}
+pub fn log(tx:&Sender,line:String){let _=tx.try_send(Event::Log(redact_log(&line)));}
 pub fn send(tx:&Sender,event:Event){let _=tx.send(event);}
 pub fn hidden_command(path:&Path)->Command{
     let mut c=Command::new(path);
@@ -100,60 +110,95 @@ pub fn hidden_command(path:&Path)->Command{
     if let Some(dir)=path.parent(){c.current_dir(dir);}
     c
 }
-fn stop_tree(child:&mut Child){
-    #[cfg(windows)] {
-        if let Some(root)=std::env::var_os("SystemRoot"){
-            let path=PathBuf::from(root).join("System32").join("taskkill.exe");
-            let mut k=hidden_command(&path);
-            if let Ok(mut p)=k.args(["/PID",&child.id().to_string(),"/T","/F"]).stdout(Stdio::null()).stderr(Stdio::null()).spawn(){
-                let until=Instant::now()+Duration::from_secs(3);
-                while Instant::now()<until{if p.try_wait().ok().flatten().is_some(){break}thread::sleep(Duration::from_millis(30));}
-                let _=p.kill();let _=p.wait();
-            }
-        }
-    }
-    #[cfg(unix)] unsafe {libc::kill(-(child.id() as i32),libc::SIGKILL);}
-    let _=child.kill();
-}
 #[derive(Debug)]
 pub struct RunResult{pub success:bool,pub cancelled:bool,pub verified:bool,pub outcome:Outcome,pub captured:Vec<String>}
-enum Pipe{Line(String),Done}
+enum Pipe{Line(String),Done(bool)}
 fn reader<R:Read+Send+'static>(input:R,tx:mpsc::SyncSender<Pipe>){
     thread::spawn(move||{
         let mut r=BufReader::new(input);
-        loop{
+        let clean=loop{
             let mut line=Vec::new();
             match r.by_ref().take(16384).read_until(b'\n',&mut line){
-                Ok(0)|Err(_)=>break,
+                Ok(0)=>break true,
+                Err(_)=>break false,
                 Ok(_)=>{let line=String::from_utf8_lossy(&line).trim_end_matches(['\r','\n']).to_string();if tx.send(Pipe::Line(line)).is_err(){return}}
             }
-        }
-        let _=tx.send(Pipe::Done);
+        };
+        let _=tx.send(Pipe::Done(clean));
     });
 }
-pub fn run_process(path:&Path,args:&[String],cancel:&AtomicBool,timeout:Option<Duration>,mut observe:impl FnMut(&str))->io::Result<RunResult>{
-    let mut child=hidden_command(path).args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).env("PYTHONIOENCODING","utf-8").spawn()?;
+pub fn run_process(path:&Path,args:&[String],cancel:&AtomicBool,timeout:Option<Duration>,observe:impl FnMut(&str))->io::Result<RunResult>{
+    run_inner(path,args,cancel,timeout,true,observe)
+}
+/// Package transactions must not use a kill-on-cancel process policy.
+pub fn run_package_process(path:&Path,args:&[String],observe:impl FnMut(&str))->io::Result<RunResult>{
+    run_inner(path,args,&AtomicBool::new(false),None,false,observe)
+}
+fn run_inner(path:&Path,args:&[String],cancel:&AtomicBool,timeout:Option<Duration>,contained:bool,mut observe:impl FnMut(&str))->io::Result<RunResult>{
+    if !path.is_absolute(){return Err(io::Error::other("Executable must have an absolute path"))}
+    let mut command=hidden_command(path);
+    command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).env("PYTHONIOENCODING","utf-8");
+    // Prevent Homebrew metadata probes from changing the package catalog or
+    // emitting analytics. Explicit upgrades still use the existing local catalog.
+    if path.file_name().is_some_and(|p|p=="brew"){
+        command.env("HOMEBREW_NO_AUTO_UPDATE","1").env("HOMEBREW_NO_ANALYTICS","1");
+    }
+    #[cfg(windows)]
+    let mut child={
+        use process_wrap::std::{CommandWrap,CreationFlags,JobObject};
+        let mut wrapped=CommandWrap::from(command);
+        wrapped.wrap(CreationFlags(0x08000000));
+        if contained{wrapped.wrap(JobObject);}
+        wrapped.spawn()?
+    };
+    #[cfg(unix)]
+    let mut child=command.spawn()?;
     let (tx,rx)=mpsc::sync_channel(256);
-    reader(child.stdout.take().unwrap(),tx.clone());reader(child.stderr.take().unwrap(),tx);
-    let start=Instant::now();let mut ended=None;let mut done=0;let mut status=None;let mut outcome=Outcome::default();let mut captured=Vec::new();let mut stopped=false;let mut stop_at=None;
+    #[cfg(windows)] {
+        reader(child.stdout().take().ok_or_else(||io::Error::other("Missing stdout pipe"))?,tx.clone());
+        reader(child.stderr().take().ok_or_else(||io::Error::other("Missing stderr pipe"))?,tx);
+    }
+    #[cfg(unix)] {
+        reader(child.stdout.take().ok_or_else(||io::Error::other("Missing stdout pipe"))?,tx.clone());
+        reader(child.stderr.take().ok_or_else(||io::Error::other("Missing stderr pipe"))?,tx);
+    }
+    let start=Instant::now();let mut ended=None;let mut done=0;let mut pipe_ok=true;let mut status=None;let mut outcome=Outcome::default();let mut captured=Vec::new();let mut captured_bytes=0usize;let mut stopped=false;let mut stop_at=None;
+    let mut stalled_notice=false;
+    // Keep ownership of the group/job through the drain phase.
+    #[cfg(windows)]
+    let terminate=|child:&mut Box<dyn process_wrap::std::ChildWrapper>|{let _=child.kill();};
+    #[cfg(unix)]
+    let terminate=|child:&mut std::process::Child|{
+        unsafe{libc::kill(-(child.id() as i32),libc::SIGKILL);}
+        let _=child.kill();
+    };
     loop{
         for _ in 0..128{
             match rx.try_recv(){
-                Ok(Pipe::Line(line))=>{outcome.observe(&line);observe(&line);if captured.len()<4096{captured.push(line)}},
-                Ok(Pipe::Done)=>done+=1,
+                Ok(Pipe::Line(line))=>{
+                    outcome.observe(&line);observe(&line);
+                    if captured.len()<4096&&captured_bytes+line.len()<=1024*1024{captured_bytes+=line.len();captured.push(line)}
+                },
+                Ok(Pipe::Done(clean))=>{done+=1;pipe_ok&=clean;},
                 Err(_)=>break,
             }
         }
-        if status.is_none(){match child.try_wait(){Ok(s)=>status=s,Err(e)=>{stop_tree(&mut child);return Err(e)}}}
+        if status.is_none(){match child.try_wait(){Ok(s)=>status=s,Err(e)=>{if contained{terminate(&mut child);}return Err(e)}}}
         if status.is_some()&&ended.is_none(){ended=Some(Instant::now());}
-        if !stopped&&status.is_none()&&(cancel.load(Ordering::Acquire)||timeout.is_some_and(|t|start.elapsed()>t)){
-            stopped=true;stop_at=Some(Instant::now());stop_tree(&mut child);
+        let drain_stalled=ended.is_some_and(|t:Instant|t.elapsed()>Duration::from_secs(3))&&done<2;
+        if contained&&!stopped&&(cancel.load(Ordering::Acquire)||timeout.is_some_and(|t|start.elapsed()>t)||drain_stalled||!pipe_ok){
+            stopped=true;stop_at=Some(Instant::now());terminate(&mut child);
         }
         if status.is_some()&&done>=2{break}
-        if ended.is_some_and(|t|t.elapsed()>Duration::from_secs(3))||stop_at.is_some_and(|t|t.elapsed()>Duration::from_secs(5)){break}
+        if stop_at.is_some_and(|t:Instant|t.elapsed()>Duration::from_secs(5)){break}
+        if !contained&&drain_stalled{break}
+        if !contained&&!stalled_notice&&start.elapsed()>Duration::from_secs(300){
+            stalled_notice=true;observe("Package manager still running after five minutes. Check for an authorization prompt. It has not been terminated.");
+        }
         thread::sleep(Duration::from_millis(20));
     }
-    Ok(RunResult{success:status.is_some_and(|s|s.success())&&!stopped&&done>=2,cancelled:cancel.load(Ordering::Acquire),verified:status.is_some()&&done>=2,outcome,captured})
+    let verified=status.is_some()&&done>=2&&pipe_ok;
+    Ok(RunResult{success:status.is_some_and(|s|s.success())&&!stopped&&verified,cancelled:cancel.load(Ordering::Acquire),verified,outcome,captured})
 }
 pub fn run_batch(mut r:Request,tx:Sender,cancel:Arc<AtomicBool>){
     let result=(||->Result<(String,bool),String>{
@@ -178,8 +223,15 @@ pub fn run_batch(mut r:Request,tx:Sender,cancel:Arc<AtomicBool>){
                 let result=run_process(&r.tools.ytdlp,&args,&cancel,if r.purpose==Purpose::Download{None}else{Some(Duration::from_secs(120))},|line|{
                     // Authenticated logs are suppressed: they may expose local credential paths.
                     if let Some(p)=line.strip_prefix("LINKDROP:"){
-                        if let Some(number)=p.trim().split('%').next().and_then(|v|v.trim().parse::<f32>().ok()){let _=tx.try_send(Event::Progress(number.clamp(0.0,100.0),p.trim().to_owned()));}
-                    }else if !active_auth{log(&tx,line.to_owned());}
+                        if let Some(number)=p.trim().split('%').next().and_then(|v|v.trim().parse::<f32>().ok()).filter(|v|v.is_finite()){
+                            let detail=if active_auth{format!("{number:.1}%")}else{redact_log(p.trim())};
+                            let _=tx.try_send(Event::Progress(number.clamp(0.0,100.0),detail));
+                        }
+                    }else if !active_auth{
+                        let target=r.target.to_string_lossy();
+                        let clean=line.replace(target.as_ref(),"[download folder]");
+                        log(&tx,clean);
+                    }
                 }).map_err(|e|e.to_string())?;
                 if let Some(p)=prepared{p.cleanup()?;}
                 if !result.verified{return Err("Process completion could not be verified; batch stopped.".into())}
@@ -207,5 +259,11 @@ mod tests{
     fn request()->Request{Request{batch:Batch::from_input("https://youtu.be/dQw4w9WgXcQ").unwrap(),target:PathBuf::from("/output"),media:Media::default(),tools:Tools{ytdlp:"yt-dlp".into(),ffmpeg:"/tools/ffmpeg".into(),deno:"/tools/deno".into()},auth:None,alternative_clients:true,diagnostics:false,client:"default".into(),purpose:Purpose::Download}}
     #[test]fn no_auth_for_non_youtube_and_literal_url(){let r=request();let auth=Auth::FirefoxProfile("/private".into());let a=arguments(&r,"https://example.org/a?x=1&z=2",Some(&auth),"web");assert!(!a.iter().any(|v|v=="--cookies-from-browser"||v=="--extractor-args"));assert_eq!(a[a.len()-2],"--");assert_eq!(a.last().unwrap(),"https://example.org/a?x=1&z=2");}
     #[test]fn format_constraints(){let mut m=Media::default();m.audio_codec=AudioCodec::Opus;assert!(m.validate().is_err());m.format=Format::Mkv;assert!(m.validate().is_ok());}
+    #[test]fn logs_redact_sensitive_content(){
+        for raw in ["https://example.org/a?token=secret","Authorization: Bearer abc","Cookie: abc","[debug] Command-line config: ['secret']"]{
+            assert_eq!(redact_log(raw),"[Sensitive diagnostic omitted]");
+        }
+        assert_eq!(redact_log("Download complete"),"Download complete");
+    }
     #[test]fn diagnostic_auth_only(){let mut o=Outcome::default();o.observe("A title says sign in to confirm");assert!(!o.auth_required);o.observe("ERROR: [youtube] sign in to confirm your age");assert!(o.auth_required);}
 }
