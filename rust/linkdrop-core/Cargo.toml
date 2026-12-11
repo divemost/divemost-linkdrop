@@ -24,3 +24,8 @@ windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Securit
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[[test]]
+name = "process_tree"
+path = "tests/process_tree.rs"
+harness = false
