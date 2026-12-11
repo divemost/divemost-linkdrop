@@ -23,17 +23,7 @@ pub fn snapshot(path:&Path)->io::Result<Identity>{
 fn store()->io::Result<PathBuf>{
     let d=directories::ProjectDirs::from("net","Divemost","Linkdrop Rust").ok_or_else(reject)?.data_local_dir().join("executable-approvals");
     fs::create_dir_all(&d)?;
-    let meta=fs::symlink_metadata(&d)?;
-    if !meta.is_dir()||meta.file_type().is_symlink(){return Err(reject())}
-    #[cfg(unix)]{
-        use std::os::unix::fs::{MetadataExt,PermissionsExt};
-        if meta.uid()!=unsafe{libc::geteuid()}{return Err(reject())}
-        fs::set_permissions(&d,fs::Permissions::from_mode(0o700))?;
-    }
-    #[cfg(windows)]{
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes()&0x400!=0{return Err(reject())}
-    }
+    crate::private_dir::protect(&d)?;
     Ok(d)
 }
 fn key(id:&Identity)->String{
