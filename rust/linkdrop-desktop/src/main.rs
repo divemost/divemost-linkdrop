@@ -189,7 +189,13 @@ impl App {
                 Event::Finished(s,ok)=>{self.worker=None;if let Some(k)=kind{self.finish(k,s,ok)}}
             }
         }
-        if disconnected&&self.worker.is_some(){self.worker=None;if let Some(k)=kind{self.finish(k,"Worker exited without a verified result.".into(),false)}}
+        if disconnected&&self.worker.is_some(){
+            self.worker=None;
+            if let Some(k)=kind{
+                if k==Kind::Update{self.rows=dependencies::empty();self.manager_approval=None;}
+                self.finish(k,"Worker exited without a verified result. Restart Linkdrop before retrying an update.".into(),false)
+            }
+        }
         if self.worker.is_none(){if let Some(id)=self.close_after.take(){return window::close(id)}}
         Task::none()
     }
@@ -326,6 +332,7 @@ impl App {
         }
         let elapsed=self.worker.as_ref().map(|w|w.started.elapsed().as_secs());
         let stats=match elapsed{Some(v)=>format!("{}{}Elapsed {:02}:{:02}",self.dependency_detail,if self.dependency_detail.is_empty(){""}else{" · "},v/60,v%60),None=>self.dependency_detail.clone()};
+        let stalled=self.updating()&&elapsed.is_some_and(|v|v>=300);
         let first=!self.settings.setup_complete;
         let instructions=if cfg!(windows){"WinGet packages can be updated here when ownership is verified."}else{"Homebrew packages can be updated here when ownership is verified."};
         let mut page=column![text(if first{"Dependency setup"}else{"Manage dependencies"}).size(25),
@@ -334,6 +341,7 @@ impl App {
             text("Dependency details").size(15),container(scrollable(text(self.dependency_log.iter().cloned().collect::<Vec<_>>().join("\n")).size(12)).height(150)).padding(8).style(container::rounded_box),
             text(&self.dependency_status).size(15),progress_bar(0.0..=100.0,self.dependency_progress).girth(8)].spacing(12);
         if !stats.is_empty(){page=page.push(text(stats).size(13).color(self.muted()));}
+        if stalled{page=page.push(text("Still waiting for the package manager. Check for installer or authorization prompts. Do not start another update or force-close the installer.").size(13).color(self.muted()));}
         page.push(row![fixed_action("Check again",(!self.busy()).then_some(Message::Check),true,116.),space::horizontal(),fixed_action(if self.updating(){"Updating…"}else if self.busy(){"Cancel"}else{"Back"},if self.updating(){None}else if self.busy(){Some(Message::Cancel)}else{(!first).then_some(Message::Back)},false,100.)].spacing(8)).into()
     }
 }
@@ -342,6 +350,21 @@ fn main()->iced::Result {
         let _=rfd::MessageDialog::new().set_title("Linkdrop").set_description("Run Linkdrop as a normal user, not as administrator or root. This protects your system when external dependencies are executed.").show();return Ok(())
     }
     let lock=match settings::instance_lock(){Ok(f)=>f,Err(_)=>{let _=rfd::MessageDialog::new().set_title("Linkdrop").set_description("Linkdrop is already running, or its settings directory is unavailable.").show();return Ok(())}};
+    match dependencies::package_recovery_required(){
+        Ok(false)=>{},
+        Ok(true)=>{
+            let answer=rfd::MessageDialog::new().set_title("Unverified package update")
+                .set_description("An earlier package update may have been interrupted. Check that WinGet or Homebrew and all installers have finished, and repair the installation if necessary. Only confirm when no related transaction is still running. Linkdrop will then recheck dependencies; it will not retry the update automatically.")
+                .set_buttons(rfd::MessageButtons::YesNo).show();
+            if answer!=rfd::MessageDialogResult::Yes{return Ok(())}
+            if dependencies::acknowledge_package_recovery().is_err(){
+                let _=rfd::MessageDialog::new().set_title("Linkdrop").set_description("Could not clear the package recovery marker. No dependency commands will be run.").show();return Ok(())
+            }
+        },
+        Err(_)=>{
+            let _=rfd::MessageDialog::new().set_title("Linkdrop").set_description("Could not verify package recovery state. No dependency commands will be run.").show();return Ok(())
+        },
+    }
     if let Err(e)=linkdrop_core::cleanup_credential_sessions(){
         let _=rfd::MessageDialog::new().set_title("Linkdrop").set_description(format!("Credential session cleanup failed: {e}")).show();return Ok(())
     }
