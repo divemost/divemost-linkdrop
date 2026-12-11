@@ -207,9 +207,18 @@ fn run_inner(path:&Path,args:&[String],cancel:&AtomicBool,timeout:Option<Duratio
     #[cfg(windows)]
     let terminate=|child:&mut Box<dyn process_wrap::std::ChildWrapper>|{let _=child.kill();};
     #[cfg(unix)]
-    let terminate=|child:&mut std::process::Child|{
-        unsafe{libc::kill(-(child.id() as i32),libc::SIGKILL);}
-        let _=child.kill();
+    let terminate=|child:&std::process::Child,leader_already_exited:bool|->bool{
+        let pid=child.id() as libc::pid_t;
+        let rc=unsafe{libc::kill(-pid,libc::SIGKILL)};
+        if rc==0{return true}
+        let errno=io::Error::last_os_error().raw_os_error();
+        if leader_already_exited&&(errno==Some(libc::ESRCH)
+            ||(cfg!(target_os="macos")&&errno==Some(libc::EPERM))){return true}
+        // Never call Child::kill/try_wait here: the group leader must remain
+        // unreaped until group cleanup finishes. A failed group signal is
+        // still an unverified outcome even if we can stop the leader.
+        if !leader_already_exited{unsafe{libc::kill(pid,libc::SIGKILL);}}
+        false
     };
     loop{
         for _ in 0..128{
@@ -231,7 +240,9 @@ fn run_inner(path:&Path,args:&[String],cancel:&AtomicBool,timeout:Option<Duratio
         if status.is_some()&&ended.is_none(){ended=Some(Instant::now());}
         let drain_stalled=ended.is_some_and(|t:Instant|t.elapsed()>Duration::from_secs(3))&&done<2;
         if contained&&!stopped&&(cancel.load(Ordering::Acquire)||timeout.is_some_and(|t|start.elapsed()>t)||drain_stalled||!pipe_ok){
-            stopped=true;stop_at=Some(Instant::now());terminate(&mut child);
+            stopped=true;stop_at=Some(Instant::now());
+            #[cfg(windows)] terminate(&mut child);
+            #[cfg(unix)] {if !terminate(&child,ended.is_some()){pipe_ok=false;}}
         }
         #[cfg(unix)]
         if contained&&ended.is_some()&&done>=2{
@@ -243,10 +254,11 @@ fn run_inner(path:&Path,args:&[String],cancel:&AtomicBool,timeout:Option<Duratio
                 // Darwin returns EPERM for a group containing only its
                 // exited, unreaped leader. This exception is limited to
                 // this final drain branch: waitid has confirmed leader exit
-                // and BOTH pipes have reached EOF. Never accept EPERM for
-                // a running leader or as evidence of successful cancellation.
+                // and BOTH pipes have reached EOF. During cancellation, the
+                // earlier group signal must also have succeeded (pipe_ok).
+                // Never accept EPERM for a running leader.
                 let normal_empty_group=errno==Some(libc::ESRCH)
-                    ||(cfg!(target_os="macos")&&!stopped&&pipe_ok&&errno==Some(libc::EPERM));
+                    ||(cfg!(target_os="macos")&&pipe_ok&&errno==Some(libc::EPERM));
                 if !normal_empty_group{pipe_ok=false;}
             }
             status=Some(child.wait()?);break
