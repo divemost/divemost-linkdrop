@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Discover user-installed tools; explicitly approved upgrades use their verified package manager.
-use crate::{engine::{self,Event,Sender,Tools},package_updates::{self,Package,Update}};
+use crate::{engine::{self,Event,Sender,Tools},package_updates::{self,Package,Update},trust::{self,Identity}};
 use std::{collections::HashSet,path::{Path,PathBuf},sync::{atomic::{AtomicBool,Ordering},Arc},time::Duration};
 
 #[derive(Debug,Clone)]
 pub struct ToolStatus{
     pub name:&'static str,pub id:&'static str,pub path:Option<PathBuf>,pub version:String,pub status:String,
-    pub usable:bool,pub package:Option<Package>,pub update:Update,
+    pub usable:bool,pub package:Option<Package>,pub update:Update,pub approval:Vec<Identity>,
 }
 const SPECS:[(&str,&str,&str);3]=[("yt-dlp","yt-dlp","--version"),("FFmpeg","ffmpeg","-version"),("Deno","deno","--version")];
 fn executable(name:&str)->String{if cfg!(windows){format!("{name}.exe")}else{name.to_owned()}}
@@ -78,12 +78,31 @@ pub(crate) fn candidates(name:&str)->Vec<PathBuf>{
     let mut seen=HashSet::new();
     files.into_iter().filter(|p|p.is_absolute()&&p.exists()&&seen.insert(p.clone())).collect()
 }
-pub fn find(name:&str)->Option<PathBuf>{candidates(name).into_iter().find(|p|is_executable(p))}
-fn probe_path(i:usize,path:&Path,cancel:&AtomicBool)->Option<String>{
+pub fn find(name:&str)->Option<PathBuf>{candidates(name).into_iter().find(|p|is_executable(p)&&trust::require(p).is_ok())}
+pub fn pending_manager_approval()->Option<Identity>{
+    let name=if cfg!(windows){"winget"}else{"brew"};
+    if find(name).is_some(){return None}
+    candidates(name).into_iter().filter(|p|is_executable(p)).find_map(|p|trust::snapshot(&p).ok())
+}
+fn identities(i:usize,path:&Path)->Option<Vec<Identity>>{
+    if !is_executable(path){return None}
+    let mut ids=vec![trust::snapshot(path).ok()?];
+    if i==1{
+        let probe=path.parent()?.join(executable("ffprobe"));
+        if !is_executable(&probe){return None}
+        ids.push(trust::snapshot(&probe).ok()?);
+    }
+    Some(ids)
+}
+fn probe_path(i:usize,path:&Path,cancel:&AtomicBool,require_approval:bool)->Option<String>{
     if cancel.load(Ordering::Acquire)||!is_executable(path){return None}
     let mut args=vec![SPECS[i].2.to_owned()];
     if i==0{args.splice(0..0,["--ignore-config".into(),"--no-plugin-dirs".into()]);}
-    let result=engine::run_process(path,&args,cancel,Some(Duration::from_secs(8)),|_|{}).ok()?;
+    let run=|p:&Path,args:&[String]|{
+        if require_approval&&trust::require(p).is_err(){return None}
+        engine::run_process(p,args,cancel,Some(Duration::from_secs(8)),|_|{}).ok()
+    };
+    let result=run(path,&args)?;
     if !result.success{return None}
     let version=result.captured.iter().find_map(|s|{
         let v=match i{
@@ -94,7 +113,7 @@ fn probe_path(i:usize,path:&Path,cancel:&AtomicBool)->Option<String>{
         if v.is_empty()||!v.bytes().any(|b|b.is_ascii_digit()){None}else{Some(v.chars().take(80).collect::<String>())}
     })?;
     if i==0{
-        let help=engine::run_process(path,&["--ignore-config".into(),"--no-plugin-dirs".into(),"--help".into()],cancel,Some(Duration::from_secs(8)),|_|{}).ok()?;
+        let help=run(path,&["--ignore-config".into(),"--no-plugin-dirs".into(),"--help".into()])?;
         if !help.success||!["--no-js-runtimes","--no-remote-components","--progress-template","--no-plugin-dirs"].iter().all(|flag|help.captured.iter().any(|line|line.contains(flag))){return None}
     }
     if i==1{
@@ -102,38 +121,49 @@ fn probe_path(i:usize,path:&Path,cancel:&AtomicBool)->Option<String>{
         // FFmpeg with an unrelated FFprobe installation elsewhere on PATH.
         let p=path.parent()?.join(executable("ffprobe"));
         if !is_executable(&p){return None}
-        let result=engine::run_process(&p,&["-version".into()],cancel,Some(Duration::from_secs(8)),|_|{}).ok()?;
+        let result=run(&p,&["-version".into()])?;
         if !result.success{return None}
         let matching=result.captured.iter().any(|s|s.strip_prefix("ffprobe version ").and_then(|v|v.split_whitespace().next()).is_some_and(|v|v==version));
         if !matching{return None}
     }
     Some(version)
 }
-fn blank(i:usize)->ToolStatus{ToolStatus{name:SPECS[i].0,id:SPECS[i].1,path:None,version:String::new(),status:"Checking…".into(),usable:false,package:None,update:Update::Unknown}}
+fn blank(i:usize)->ToolStatus{ToolStatus{name:SPECS[i].0,id:SPECS[i].1,path:None,version:String::new(),status:"Checking…".into(),usable:false,package:None,update:Update::Unknown,approval:Vec::new()}}
 pub fn empty()->Vec<ToolStatus>{(0..3).map(blank).collect()}
 fn probe(i:usize,cancel:&AtomicBool)->ToolStatus{
     let mut t=blank(i);
-    // Inspect all candidates, not just the first PATH hit. Canonicalizing for
-    // de-duplication must not change the path used to locate matching FFprobe.
-    let (existing,broken)=probe_external(i,candidates(t.id),cancel);
-    if let Some((path,version))=existing{
-        t.path=Some(path);t.version=version;t.usable=true;t.status="Installed — verified".into();return t
+    let mut seen=HashSet::new();let mut broken=None;let mut pending=None;
+    // Prefer already approved working candidates; never execute unapproved
+    // binaries merely to check a version or detect a package manager.
+    for p in candidates(t.id){
+        if cancel.load(Ordering::Acquire){break}
+        if !seen.insert(p.clone()){continue}
+        let Some(ids)=identities(i,&p)else{if broken.is_none(){broken=Some(p);}continue};
+        if !ids.iter().all(trust::is_approved){
+            if pending.is_none(){pending=Some((p,ids));}
+            continue
+        }
+        if let Some(version)=probe_path(i,&p,cancel,true){
+            t.path=Some(p);t.version=version;t.usable=true;t.status="Installed — verified".into();return t
+        }
+        if broken.is_none(){broken=Some(p);}
+    }
+    if let Some((path,ids))=pending{
+        t.path=Some(path);t.approval=ids;t.status="Executable approval required".into();return t
     }
     t.path=broken;
     t.status=if cancel.load(Ordering::Acquire){"Check cancelled"}else if t.path.is_some(){"Existing installation unusable — repair externally"}else{"Not installed"}.into();
     t
 }
+#[cfg(test)]
 fn probe_external(i:usize,paths:Vec<PathBuf>,cancel:&AtomicBool)->(Option<(PathBuf,String)>,Option<PathBuf>){
-    let mut seen=HashSet::new();let mut broken=None;
+    let mut broken=None;
     for p in paths{
-        if cancel.load(Ordering::Acquire){break}
-        if !seen.insert(if i==1{p.clone()}else{fs_key(&p)}){continue}
-        if let Some(version)=probe_path(i,&p,cancel){return (Some((p,version)),broken)}
+        if let Some(version)=probe_path(i,&p,cancel,false){return (Some((p,version)),broken)}
         if broken.is_none(){broken=Some(p);}
     }
     (None,broken)
 }
-fn fs_key(p:&Path)->PathBuf{std::fs::canonicalize(p).unwrap_or_else(|_|p.to_owned())}
 pub fn tools(rows:&[ToolStatus])->Option<Tools>{if rows.len()!=3||!rows.iter().all(|t|t.usable){return None}Some(Tools{ytdlp:rows[0].path.clone()?,ffmpeg:rows[1].path.clone()?,deno:rows[2].path.clone()?})}
 fn scan_rows(tx:&Sender,cancel:&AtomicBool)->Vec<ToolStatus>{
     let mut rows=empty();
@@ -162,6 +192,7 @@ fn scan_rows(tx:&Sender,cancel:&AtomicBool)->Vec<ToolStatus>{
 }
 pub fn scan(tx:Sender,cancel:Arc<AtomicBool>){
     let rows=scan_rows(&tx,&cancel);
+    if !cancel.load(Ordering::Acquire){engine::send(&tx,Event::ManagerApproval(pending_manager_approval()));}
     let cancelled=cancel.load(Ordering::Acquire);
     let ok=tools(&rows).is_some()&&!cancelled;
     engine::send(&tx,Event::Finished(if cancelled{"Dependency check cancelled".into()}else if ok{"Required executables verified".into()}else{"Required dependencies need attention".into()},ok));
@@ -183,6 +214,7 @@ pub fn upgrade(tx:Sender,index:usize,expected:Package){
             engine::log(&tx,"Update is no longer confirmed; no package command executed.".into());return false
         }
         let Some(args)=package_updates::upgrade_args(&actual)else{return false};
+        if trust::require(&actual.executable).is_err(){engine::log(&tx,"Package manager approval changed; update refused.".into());return false}
         let result=engine::run_package_process(&actual.executable,&args,|line|engine::log(&tx,line.to_owned()));
         match result{
             Ok(r)=>r.success&&r.verified,
@@ -191,6 +223,7 @@ pub fn upgrade(tx:Sender,index:usize,expected:Package){
     })();
     engine::send(&tx,Event::Status("Rechecking installed executables…".into()));
     let rows=scan_rows(&tx,&cancel);
+    engine::send(&tx,Event::ManagerApproval(pending_manager_approval()));
     let ready=tools(&rows).is_some();
     engine::send(&tx,Event::Finished(if success&&ready{"Package-manager command completed; tools verified".into()}else{"Update not verified — review dependency details".into()},success&&ready));
 }
@@ -217,7 +250,7 @@ pub fn upgrade(tx:Sender,index:usize,expected:Package){
     #[test]fn ffmpeg_rejects_mismatched_ffprobe(){
         let dir=tempfile::tempdir().unwrap();let path=dir.path().join("ffmpeg");
         fixture(&path,"ffmpeg version 9.1");fixture(&dir.path().join("ffprobe"),"ffprobe version 8.1");
-        assert!(probe_path(1,&path,&AtomicBool::new(false)).is_none());
+        assert!(probe_path(1,&path,&AtomicBool::new(false),false).is_none());
     }
     #[test]fn missing_tools_are_not_ready(){
         let rows=empty();assert!(tools(&rows).is_none());
