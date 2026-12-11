@@ -7,11 +7,11 @@ Development freeze: do not merge this draft or publish a Rust prerelease until t
 
 | Finding | Current source changes | Remaining verification / work |
 |---|---|---|
-| H-01 | Normal-user-only startup; no implicit adjacent portable-tool execution; selected paths shown; safe subprocess working directory | Explicit trust/approval and identity binding for untrusted candidates; reject path substitution; validate known package-manager locations and executable aliases on each OS. PATH and existing installed tools remain a trust boundary. |
-| H-02 | Windows process-wrap Job Object, Unix group termination during drain, pipe error distinction, bounded capture, separate package runner | Native Windows process-tree tests, inherited pipe/descendant exit cases, job behavior on failed assignment, detached descendants and crash containment. Do not equate group containment with a sandbox. |
-| H-03 | Read-only scoped Firefox database access, Netscape filtering, restricted per-session files and startup recovery | Test real Firefox/LibreWolf profiles and ACLs; verify failure/cleanup behavior and handling of surviving child processes. Older global-temp sessions are not blindly removed. |
-| M-01 | Atomic settings replacement, valid backup recovery, corruption fail-closed, reset sign-in consent on backup recovery | Run settings tests on all OSes; fault injection and UI feedback for recovery. |
-| M-05 | Conservative URL/header redaction, bounded logs, suppression of authenticated diagnostics, download-folder masking | Broader secret/path redaction, tests for unusual and multiline output, audit error/status channels. |
+| H-01 | Normal-user-only startup; explicit SHA-256 + resolved-path approval before any discovered tool or optional manager runs; recheck before every media attempt and package command; private approval receipts; replacement and symlink tests | Test actual installation layouts and GUI approval flow; WinGet aliases that cannot be fingerprinted remain manual. Approval is not publisher verification. A launch-time race and interpreter/DLL/child executable trust remain; no sandbox. |
+| H-02 | Windows Job Object; Unix waitid WNOWAIT holds group leader until final signalling; whole-line bounded pipe handling; cross-platform parent/descendant cancellation and inherited-pipe test | Run new native tests; verify crash cleanup on Windows and detached processes on Unix; no claim of sandbox containment. |
+| H-03 | Scoped read-only SQLite access with trusted_schema OFF, bounded field lengths and table check; patched SQLite minimum; exact native Windows protected DACL / Unix owner-mode verification before writing; scoped cleanup and symlink tests | Native DACL verification tests and real Firefox/LibreWolf compatibility; crash and surviving-child tests. Older global-temp sessions are not blindly removed. |
+| M-01 | Atomic replacement, valid backup recovery, corruption fail-closed, regression test that backup cannot restore revoked sign-in authorization | Verify new test and interrupted-save recovery on each platform; recovery UI feedback remains. |
+| M-05 | Whole-line redaction before truncation, no fragment emission from oversized lines, home/download folder masking, no raw media capture, no authenticated raw logs | Verify tests and review error/status channels; redaction is defense in depth, cannot guarantee removal of all arbitrary secret text. |
 
 ## Phase 2 — reliability
 
@@ -35,3 +35,7 @@ Development freeze: do not merge this draft or publish a Rust prerelease until t
 | L-03 | Clear obsolete dependency readiness message | Verify status transitions in GUI. |
 
 Source changes are not verification. The branch remains a draft until the native matrix, lockfile audit, real process and package-manager tests, and remaining release controls are complete. No repository protection settings are assumed.
+
+## Current advisory remediation
+
+RUSTSEC-2026-0459: upgrade rusqlite from 0.37 to 0.41.1, with explicit libsqlite3-sys minimum 0.39.1 and bundled feature. CI must confirm resolved version and a clean vulnerability result. Disable unused Iced GPU and automatic theme features, retain software rendering and application-managed theme; update rfd to 0.18.0 (native dialog backend). The goal is to remove unnecessary affected dependencies, not suppress warnings. Remaining audit findings must be individually reviewed. Cargo.lock is still a generated candidate until committed; no publication.
