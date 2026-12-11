@@ -225,3 +225,5 @@ pub fn unprivileged_session()->std::io::Result<bool>{
 }
 
 pub mod trust;
+
+mod private_dir;
