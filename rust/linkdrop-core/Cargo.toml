@@ -15,7 +15,8 @@ rusqlite = { version = "0.37", features = ["bundled"] }
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
-process-wrap = { version = "9.1", default-features = false, features = ["std", "creation-flags", "job-object"] }
+windows = { version = "0.62", default-features = false, features = ["Win32_System_Threading"] }
+process-wrap = { version = "=9.1.1", default-features = false, features = ["std", "creation-flags", "job-object"] }
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Threading"] }
 
 [target.'cfg(unix)'.dependencies]
