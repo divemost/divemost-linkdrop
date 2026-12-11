@@ -37,8 +37,10 @@ impl Prepared{
                     if !status.success(){return Err("Could not restrict the temporary cookie directory.".into())}
                 }
                 let path=dir.path().join("cookies.txt");
-                let mut f=std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e|e.to_string())?;
-                f.write_all(clean.as_bytes()).map_err(|e|e.to_string())?;drop(f);
+                let mut options=std::fs::OpenOptions::new();options.write(true).create_new(true);
+                #[cfg(unix)] {use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
+                let mut f=options.open(&path).map_err(|_|"Cannot create private cookie file.")?;
+                f.write_all(clean.as_bytes()).map_err(|_|"Cannot write private cookie file.")?;drop(f);
                 Ok(Self{auth:Auth::CookieFile(path),temp:Some(dir)})
     }
     pub fn cleanup(mut self)->Result<(),String>{if let Some(dir)=self.temp.take(){dir.close().map_err(|_|"Could not remove temporary cookies. Batch stopped.".to_owned())?;}Ok(())}
@@ -67,13 +69,18 @@ fn filter_netscape(text:&str)->Result<String,String>{
     Ok(clean)
 }
 fn read_firefox(profile:&Path)->Result<String,String>{
-    if !profile.is_absolute()||!profile.join("cookies.sqlite").is_file(){return Err("Select a valid Firefox or LibreWolf profile containing cookies.sqlite.".into())}
+    if !profile.is_absolute()||!fs::symlink_metadata(profile.join("cookies.sqlite")).is_ok_and(|m|m.is_file()&&!m.file_type().is_symlink()){return Err("Select a valid Firefox or LibreWolf profile containing cookies.sqlite.".into())}
     // Read only explicitly authorized, unpartitioned YouTube cookies from the
     // default browser context. Never export the full profile to yt-dlp.
     let db=Connection::open_with_flags(profile.join("cookies.sqlite"),OpenFlags::SQLITE_OPEN_READ_ONLY|OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .map_err(|_|"Cannot open browser cookie database. Close the browser or use an exported YouTube cookie file.")?;
     db.busy_timeout(std::time::Duration::from_secs(2)).map_err(|_|"Cannot configure browser cookie reader.")?;
-    let mut stmt=db.prepare("SELECT host,path,isSecure,expiry,name,value,isHttpOnly FROM moz_cookies WHERE originAttributes='' AND (lower(host)='youtube.com' OR lower(host) LIKE '%.youtube.com') LIMIT 4097")
+    db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")
+        .map_err(|_|"Cannot configure read-only browser cookie access.")?;
+    let table:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='moz_cookies' AND type='table' AND upper(sql) NOT LIKE 'CREATE VIRTUAL TABLE%')",[],|r|r.get(0))
+        .map_err(|_|"Unsupported browser cookie schema.")?;
+    if !table{return Err("Unsupported browser cookie schema.".into())}
+    let mut stmt=db.prepare("SELECT host,path,isSecure,expiry,name,value,isHttpOnly FROM moz_cookies WHERE originAttributes='' AND (lower(host)='youtube.com' OR lower(host) LIKE '%.youtube.com') AND length(CAST(host AS BLOB))<=255 AND length(CAST(path AS BLOB))<=4096 AND length(CAST(name AS BLOB))<=1024 AND length(CAST(value AS BLOB))<=16384 LIMIT 4097")
         .map_err(|_|"Unsupported browser cookie schema. Use an exported YouTube cookie file.")?;
     let mut rows=stmt.query([]).map_err(|_|"Cannot read browser cookie database.")?;
     let mut clean=String::from(HEADER);let mut count=0usize;
@@ -114,7 +121,9 @@ fn session_root()->Result<PathBuf,String>{
 /// Call after acquiring the app's single-instance lock. Only remove regular
 /// cookie files in known, private session directories; never follow links.
 pub fn cleanup_abandoned()->Result<(),String>{
-    let root=session_root()?;
+    cleanup_in(&session_root()?)
+}
+fn cleanup_in(root:&Path)->Result<(),String>{
     for entry in fs::read_dir(root).map_err(|_|"Cannot inspect credential sessions.")?{
         let entry=entry.map_err(|_|"Cannot inspect credential session.")?;
         let name=entry.file_name();let Some(name)=name.to_str()else{continue};
@@ -125,7 +134,11 @@ pub fn cleanup_abandoned()->Result<(),String>{
         #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if meta.file_attributes()&0x400!=0{continue}}
         let path=entry.path().join("cookies.txt");
         match fs::symlink_metadata(&path){
-            Ok(m) if m.is_file()&&!m.file_type().is_symlink()=>fs::remove_file(&path).map_err(|_|"Cannot remove abandoned credentials.")?,
+            Ok(m) if m.is_file()&&!m.file_type().is_symlink()=>{
+                #[cfg(unix)]{use std::os::unix::fs::MetadataExt;if m.uid()!=unsafe{libc::geteuid()}||m.nlink()!=1{return Err("Unexpected credential file owner or hardlink.".into())}}
+                #[cfg(windows)]{use std::os::windows::fs::MetadataExt;if m.file_attributes()&0x400!=0{return Err("Unexpected credential file reparse point.".into())}}
+                fs::remove_file(&path).map_err(|_|"Cannot remove abandoned credentials.")?;
+            },
             Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
             _=>return Err("Unexpected abandoned credential file.".into()),
         }
@@ -141,6 +154,21 @@ mod tests{
         let raw=".youtube.com\tTRUE\t/\tTRUE\t2000000000\tTEST\tallowed\n.youtube.com.example.org\tTRUE\t/\tTRUE\t2000000000\tTEST\tdenied\n.google.com\tTRUE\t/\tTRUE\t2000000000\tTEST\tother\n";
         let result=filter_netscape(raw).unwrap();
         assert!(result.contains("allowed"));assert!(!result.contains("denied"));assert!(!result.contains("other"));
+    }
+    #[test]fn abandoned_cleanup_is_scoped(){
+        let d=tempfile::tempdir().unwrap();
+        let session=d.path().join("session-example");fs::create_dir(&session).unwrap();
+        fs::write(session.join("cookies.txt"),b"synthetic").unwrap();
+        let unrelated=d.path().join("unrelated");fs::write(&unrelated,b"keep").unwrap();
+        cleanup_in(d.path()).unwrap();
+        assert!(!session.exists());assert!(unrelated.exists());
+    }
+    #[cfg(unix)]
+    #[test]fn cleanup_does_not_follow_session_symlink(){
+        let d=tempfile::tempdir().unwrap();let outside=tempfile::tempdir().unwrap();
+        let target=outside.path().join("cookies.txt");fs::write(&target,b"keep").unwrap();
+        std::os::unix::fs::symlink(outside.path(),d.path().join("session-link")).unwrap();
+        cleanup_in(d.path()).unwrap();assert!(target.exists());
     }
     #[test]fn firefox_reads_only_default_youtube_context(){
         let dir=tempfile::tempdir().unwrap();
