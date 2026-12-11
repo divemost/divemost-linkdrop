@@ -91,14 +91,19 @@ impl Outcome{
 pub enum Event { Status(String), Progress(f32,String), Log(String), Finished(String,bool), ToolState(Vec<crate::dependencies::ToolStatus>), ManagerApproval(Option<crate::trust::Identity>) }
 pub type Sender=mpsc::SyncSender<Event>;
 pub fn redact_log(line:&str)->String{
-    let clean:String=line.chars().filter(|c|!c.is_control()||*c=='\t').take(4096).collect();
-    let lower=clean.to_ascii_lowercase();
+    if line.chars().any(|c|c.is_control()&&c!='\t'){return "[Control characters in diagnostic omitted]".into()}
+    let lower=line.to_ascii_lowercase();
     // Conservative whole-line redaction prevents leaking credentials embedded in
     // URLs, headers, verbose command lines or upstream diagnostic output.
-    if ["://","authorization:","proxy-authorization","cookie","set-cookie","bearer ","token=","password=","signature=","[debug] command-line config","[debug] proxy map"].iter().any(|needle|lower.contains(needle)){
+    if ["://","authorization","proxy-authorization","cookie","bearer ","token","password","signature","secret","api_key","apikey","[debug]","x-goog-","x-amz-","private key"].iter().any(|needle|lower.contains(needle)){
         return "[Sensitive diagnostic omitted]".into()
     }
-    clean
+    let mut clean=line.to_owned();
+    if let Some(home)=directories::BaseDirs::new(){
+        let path=home.home_dir().to_string_lossy();
+        if !path.is_empty(){clean=clean.replace(path.as_ref(),"[home folder]");}
+    }
+    clean.chars().take(4096).collect()
 }
 pub fn log(tx:&Sender,line:String){let _=tx.try_send(Event::Log(redact_log(&line)));}
 pub fn send(tx:&Sender,event:Event){let _=tx.send(event);}
@@ -116,28 +121,59 @@ pub fn hidden_command(path:&Path)->Command{
 #[derive(Debug)]
 pub struct RunResult{pub success:bool,pub cancelled:bool,pub verified:bool,pub outcome:Outcome,pub captured:Vec<String>}
 enum Pipe{Line(String),Done(bool)}
+/// Read complete lines with a fixed memory ceiling. Discard an oversized
+/// line in its entirety; never emit a fragment containing a credential.
+fn bounded_line<R:BufRead>(r:&mut R)->io::Result<Option<String>>{
+    const LIMIT:usize=16384;
+    let mut line=Vec::new();let mut oversized=false;let mut seen=false;
+    loop{
+        let buf=r.fill_buf()?;
+        if buf.is_empty(){if !seen{return Ok(None)}break}
+        seen=true;
+        let end=buf.iter().position(|b|*b==b'\n');
+        let n=end.map_or(buf.len(),|i|i+1);
+        if !oversized{
+            if line.len()+n>LIMIT{oversized=true;line.clear();}
+            else{line.extend_from_slice(&buf[..n]);}
+        }
+        r.consume(n);
+        if end.is_some(){break}
+    }
+    if oversized{return Ok(Some("[Oversized diagnostic omitted]".into()))}
+    Ok(Some(String::from_utf8_lossy(&line).trim_end_matches(['\r','\n']).to_string()))
+}
 fn reader<R:Read+Send+'static>(input:R,tx:mpsc::SyncSender<Pipe>){
     thread::spawn(move||{
         let mut r=BufReader::new(input);
         let clean=loop{
-            let mut line=Vec::new();
-            match r.by_ref().take(16384).read_until(b'\n',&mut line){
-                Ok(0)=>break true,
+            match bounded_line(&mut r){
+                Ok(None)=>break true,
                 Err(_)=>break false,
-                Ok(_)=>{let line=String::from_utf8_lossy(&line).trim_end_matches(['\r','\n']).to_string();if tx.send(Pipe::Line(line)).is_err(){return}}
+                Ok(Some(line))=>if tx.send(Pipe::Line(line)).is_err(){return}
             }
         };
         let _=tx.send(Pipe::Done(clean));
     });
 }
+#[cfg(unix)]
+fn leader_exited(pid:u32)->io::Result<bool>{
+    // Observe the child without reaping it. Its unreaped PID reserves the
+    // process-group ID until we finish signalling descendants.
+    loop{
+        let mut info:libc::siginfo_t=unsafe{std::mem::zeroed()};
+        let rc=unsafe{libc::waitid(libc::P_PID,pid as libc::id_t,&mut info,libc::WEXITED|libc::WNOHANG|libc::WNOWAIT)};
+        if rc==0{return Ok(unsafe{info.si_pid()}==pid as libc::pid_t)}
+        let e=io::Error::last_os_error();if e.kind()!=io::ErrorKind::Interrupted{return Err(e)}
+    }
+}
 pub fn run_process(path:&Path,args:&[String],cancel:&AtomicBool,timeout:Option<Duration>,observe:impl FnMut(&str))->io::Result<RunResult>{
-    run_inner(path,args,cancel,timeout,true,observe)
+    run_inner(path,args,cancel,timeout,true,true,observe)
 }
 /// Package transactions must not use a kill-on-cancel process policy.
 pub fn run_package_process(path:&Path,args:&[String],observe:impl FnMut(&str))->io::Result<RunResult>{
-    run_inner(path,args,&AtomicBool::new(false),None,false,observe)
+    run_inner(path,args,&AtomicBool::new(false),None,false,true,observe)
 }
-fn run_inner(path:&Path,args:&[String],cancel:&AtomicBool,timeout:Option<Duration>,contained:bool,mut observe:impl FnMut(&str))->io::Result<RunResult>{
+fn run_inner(path:&Path,args:&[String],cancel:&AtomicBool,timeout:Option<Duration>,contained:bool,capture:bool,mut observe:impl FnMut(&str))->io::Result<RunResult>{
     if !path.is_absolute(){return Err(io::Error::other("Executable must have an absolute path"))}
     let mut command=hidden_command(path);
     command.args(args).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).env("PYTHONIOENCODING","utf-8");
@@ -180,17 +216,30 @@ fn run_inner(path:&Path,args:&[String],cancel:&AtomicBool,timeout:Option<Duratio
             match rx.try_recv(){
                 Ok(Pipe::Line(line))=>{
                     outcome.observe(&line);observe(&line);
-                    if captured.len()<4096&&captured_bytes+line.len()<=1024*1024{captured_bytes+=line.len();captured.push(line)}
+                    if capture&&captured.len()<4096&&captured_bytes+line.len()<=1024*1024{captured_bytes+=line.len();captured.push(line)}
                 },
                 Ok(Pipe::Done(clean))=>{done+=1;pipe_ok&=clean;},
                 Err(_)=>break,
             }
         }
+        #[cfg(windows)]
         if status.is_none(){match child.try_wait(){Ok(s)=>status=s,Err(e)=>{if contained{terminate(&mut child);}return Err(e)}}}
+        #[cfg(unix)]
+        if status.is_none()&&!contained{status=child.try_wait()?;}
+        #[cfg(unix)]
+        if contained&&ended.is_none()&&leader_exited(child.id())?{ended=Some(Instant::now());}
         if status.is_some()&&ended.is_none(){ended=Some(Instant::now());}
         let drain_stalled=ended.is_some_and(|t:Instant|t.elapsed()>Duration::from_secs(3))&&done<2;
         if contained&&!stopped&&(cancel.load(Ordering::Acquire)||timeout.is_some_and(|t|start.elapsed()>t)||drain_stalled||!pipe_ok){
             stopped=true;stop_at=Some(Instant::now());terminate(&mut child);
+        }
+        #[cfg(unix)]
+        if contained&&ended.is_some()&&done>=2{
+            // Also clean up silent descendants that closed their inherited pipes.
+            // Signal before reaping to avoid targeting a reused process-group ID.
+            let rc=unsafe{libc::kill(-(child.id() as i32),libc::SIGKILL)};
+            if rc!=0&&io::Error::last_os_error().raw_os_error()!=Some(libc::ESRCH){pipe_ok=false;}
+            status=Some(child.wait()?);break
         }
         if status.is_some()&&done>=2{break}
         if stop_at.is_some_and(|t:Instant|t.elapsed()>Duration::from_secs(5)){break}
@@ -199,6 +248,13 @@ fn run_inner(path:&Path,args:&[String],cancel:&AtomicBool,timeout:Option<Duratio
             stalled_notice=true;observe("Package manager still running after five minutes. Check for an authorization prompt. It has not been terminated.");
         }
         thread::sleep(Duration::from_millis(20));
+    }
+    #[cfg(unix)]
+    if contained&&status.is_none(){
+        // A killed leader may remain waitable even if a detached process holds
+        // a pipe. Reap only after all group signalling has finished.
+        if leader_exited(child.id())?{status=Some(child.wait()?);}
+        else{thread::spawn(move||{let _=child.wait();});}
     }
     let verified=status.is_some()&&done>=2&&pipe_ok;
     Ok(RunResult{success:status.is_some_and(|s|s.success())&&!stopped&&verified,cancelled:cancel.load(Ordering::Acquire),verified,outcome,captured})
@@ -230,7 +286,7 @@ pub fn run_batch(mut r:Request,tx:Sender,cancel:Arc<AtomicBool>){
                 let auth=prepared.as_ref().map(|p|&p.auth);
                 let args=arguments(&r,&link,auth,client);
                 crate::trust::require(&r.tools.ytdlp).map_err(|_|"yt-dlp changed before launch. Recheck Manage dependencies.")?;
-                let result=run_process(&r.tools.ytdlp,&args,&cancel,if r.purpose==Purpose::Download{None}else{Some(Duration::from_secs(120))},|line|{
+                let result=run_inner(&r.tools.ytdlp,&args,&cancel,if r.purpose==Purpose::Download{None}else{Some(Duration::from_secs(120))},true,false,|line|{
                     // Authenticated logs are suppressed: they may expose local credential paths.
                     if let Some(p)=line.strip_prefix("LINKDROP:"){
                         if let Some(number)=p.trim().split('%').next().and_then(|v|v.trim().parse::<f32>().ok()).filter(|v|v.is_finite()){
@@ -274,6 +330,13 @@ mod tests{
             assert_eq!(redact_log(raw),"[Sensitive diagnostic omitted]");
         }
         assert_eq!(redact_log("Download complete"),"Download complete");
+    }
+    #[test]fn long_diagnostic_is_discarded_without_fragments(){
+        let raw=format!("Authorization: {}\nnext\n","x".repeat(40000));
+        let mut reader=std::io::Cursor::new(raw.as_bytes());
+        assert_eq!(bounded_line(&mut reader).unwrap().as_deref(),Some("[Oversized diagnostic omitted]"));
+        assert_eq!(bounded_line(&mut reader).unwrap().as_deref(),Some("next"));
+        assert!(bounded_line(&mut reader).unwrap().is_none());
     }
     #[test]fn diagnostic_auth_only(){let mut o=Outcome::default();o.observe("A title says sign in to confirm");assert!(!o.auth_required);o.observe("ERROR: [youtube] sign in to confirm your age");assert!(o.auth_required);}
 }
