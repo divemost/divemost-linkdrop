@@ -8,7 +8,7 @@ use std::{path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering},time::Duratio
 pub enum Manager { WinGet, Homebrew }
 impl Manager { pub fn name(self)->&'static str{match self{Self::WinGet=>"WinGet",Self::Homebrew=>"Homebrew"}} }
 #[derive(Debug,Clone,PartialEq,Eq)]
-pub struct Package {pub manager:Manager,pub executable:PathBuf,pub id:&'static str}
+pub struct Package {pub manager:Manager,pub executable:PathBuf,pub id:&'static str,pub scope:Option<&'static str>,pub selected:PathBuf}
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub enum Update { Available, NoneReported, Unknown }
 
@@ -33,7 +33,11 @@ fn brew_owner(i:usize,path:&Path,cancel:&AtomicBool)->Option<Package>{
         if i==1&&!path.parent().is_some_and(|p|within(&p.join("ffprobe"),&root)){continue}
         let Some(list)=run(&brew,&["list","--versions",id],cancel).filter(|r|r.success)else{continue};
         if !list.captured.iter().any(|s|s.split_whitespace().next()==Some(id)&&s.split_whitespace().nth(1).is_some()){continue}
-        return Some(Package{manager:Manager::Homebrew,executable:brew,id})
+        let prefix=run(&brew,&["--prefix","--installed",id],cancel).filter(|r|r.success);
+        let Some(active)=prefix.and_then(|r|r.captured.into_iter().map(PathBuf::from).find(|p|p.is_absolute()&&p.is_dir()))else{continue};
+        if !within(path,&active){continue}
+        if i==1&&!path.parent().is_some_and(|p|within(&p.join("ffprobe"),&active)){continue}
+        return Some(Package{manager:Manager::Homebrew,executable:brew,id,scope:None,selected:std::fs::canonicalize(path).ok()?})
     }
     None
 }
@@ -42,12 +46,12 @@ fn winget_owner(i:usize,path:&Path,cancel:&AtomicBool)->Option<Package>{
     let id=["yt-dlp.yt-dlp","Gyan.FFmpeg","DenoLand.Deno"][i];
     let actual=std::fs::canonicalize(path).ok()?;
     let mut roots=Vec::new();
-    if let Some(p)=std::env::var_os("LOCALAPPDATA"){roots.push(PathBuf::from(p).join("Microsoft/WinGet/Packages"));}
-    if let Some(p)=std::env::var_os("ProgramFiles"){roots.push(PathBuf::from(p).join("WinGet/Packages"));}
+    if let Some(p)=std::env::var_os("LOCALAPPDATA"){roots.push(("user",PathBuf::from(p).join("Microsoft/WinGet/Packages")));}
+    if let Some(p)=std::env::var_os("ProgramFiles"){roots.push(("machine",PathBuf::from(p).join("WinGet/Packages")));}
     // Require a path inside the expected WinGet portable package directory.
     // A package-list match by name alone does not establish executable ownership.
     let expected=format!("{id}_Microsoft.Winget.Source_8wekyb3d8bbwe");
-    let owned=roots.iter().any(|r|std::fs::canonicalize(r).ok().and_then(|root|{
+    let scope=roots.iter().find_map(|(scope,r)|std::fs::canonicalize(r).ok().and_then(|root|{
         let relative=actual.strip_prefix(&root).ok()?;
         let first=relative.components().next()?.as_os_str().to_str()?;
         if !first.eq_ignore_ascii_case(&expected){return Some(false)}
@@ -56,12 +60,11 @@ fn winget_owner(i:usize,path:&Path,cancel:&AtomicBool)->Option<Package>{
             return Some(within(&probe,&root.join(first)))
         }
         Some(true)
-    }).unwrap_or(false));
-    if !owned{return None}
+    }).filter(|owned|*owned).map(|_|*scope))?;
     let winget=dependencies::find("winget")?;
-    let r=run(&winget,&["list","--id",id,"--exact","--source","winget","--disable-interactivity"],cancel)?;
+    let r=run(&winget,&["list","--id",id,"--exact","--source","winget","--scope",scope,"--disable-interactivity"],cancel)?;
     if !r.success||!r.captured.iter().any(|s|s.split_whitespace().any(|p|p.eq_ignore_ascii_case(id))){return None}
-    Some(Package{manager:Manager::WinGet,executable:winget,id})
+    Some(Package{manager:Manager::WinGet,executable:winget,id,scope:Some(scope),selected:actual})
 }
 pub fn owner(i:usize,path:&Path,cancel:&AtomicBool)->Option<Package>{
     #[cfg(windows)] {winget_owner(i,path,cancel)}
@@ -79,7 +82,7 @@ fn winget_available(lines:&[String],id:&str)->bool{
 }
 pub fn check(p:&Package,cancel:&AtomicBool)->Update{
     let args=match p.manager{
-        Manager::WinGet=>vec!["list","--id",p.id,"--exact","--source","winget","--upgrade-available","--disable-interactivity"],
+        Manager::WinGet=>{let Some(scope)=p.scope else{return Update::Unknown};vec!["list","--id",p.id,"--exact","--source","winget","--scope",scope,"--upgrade-available","--disable-interactivity"]},
         Manager::Homebrew=>vec!["outdated","--quiet","--formula",p.id]
     };
     let Some(r)=run(&p.executable,&args,cancel).filter(|r|r.success)else{return Update::Unknown};
@@ -88,20 +91,20 @@ pub fn check(p:&Package,cancel:&AtomicBool)->Update{
         Manager::Homebrew=>if r.captured.iter().any(|s|s.trim()==p.id){Update::Available}else if r.captured.iter().all(|s|s.trim().is_empty()){Update::NoneReported}else{Update::Unknown}
     }
 }
-pub fn upgrade_args(p:&Package)->Vec<String>{
+pub fn upgrade_args(p:&Package)->Option<Vec<String>>{
     let args=match p.manager{
-        Manager::WinGet=>vec!["upgrade","--id",p.id,"--exact","--source","winget","--disable-interactivity"],
+        Manager::WinGet=>vec!["upgrade","--id",p.id,"--exact","--source","winget","--scope",p.scope?,"--disable-interactivity"],
         Manager::Homebrew=>vec!["upgrade","--formula",p.id]
-    };args.into_iter().map(str::to_owned).collect()
+    };Some(args.into_iter().map(str::to_owned).collect())
 }
 #[cfg(test)]
 mod tests{
     use super::*;
     #[test]fn exact_package_upgrade_only(){
-        let p=Package{manager:Manager::Homebrew,executable:"/opt/homebrew/bin/brew".into(),id:"yt-dlp"};
-        assert_eq!(upgrade_args(&p),vec!["upgrade","--formula","yt-dlp"]);
-        let p=Package{manager:Manager::WinGet,executable:"winget.exe".into(),id:"yt-dlp.yt-dlp"};
-        assert_eq!(upgrade_args(&p),vec!["upgrade","--id","yt-dlp.yt-dlp","--exact","--source","winget","--disable-interactivity"]);
+        let p=Package{manager:Manager::Homebrew,executable:"/opt/homebrew/bin/brew".into(),id:"yt-dlp",scope:None,selected:"/opt/homebrew/bin/yt-dlp".into()};
+        assert_eq!(upgrade_args(&p).unwrap(),vec!["upgrade","--formula","yt-dlp"]);
+        let p=Package{manager:Manager::WinGet,executable:"winget.exe".into(),id:"yt-dlp.yt-dlp",scope:Some("user"),selected:"C:/tools/yt-dlp.exe".into()};
+        assert_eq!(upgrade_args(&p),vec!["upgrade","--id","yt-dlp.yt-dlp","--exact","--source","winget","--scope","user","--disable-interactivity"]);
     }
     #[test]fn winget_requires_exact_id_and_two_distinct_versions(){
         let lines=|s:&str|vec![s.to_owned()];
