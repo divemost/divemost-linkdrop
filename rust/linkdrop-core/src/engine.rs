@@ -150,7 +150,7 @@ fn run_inner(path:&Path,args:&[String],cancel:&AtomicBool,timeout:Option<Duratio
     let mut child={
         use process_wrap::std::{CommandWrap,CreationFlags,JobObject};
         let mut wrapped=CommandWrap::from(command);
-        wrapped.wrap(CreationFlags(0x08000000));
+        wrapped.wrap(CreationFlags(windows::Win32::System::Threading::CREATE_NO_WINDOW));
         if contained{wrapped.wrap(JobObject);}
         wrapped.spawn()?
     };
