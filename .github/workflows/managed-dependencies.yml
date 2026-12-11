@@ -1,7 +1,7 @@
 name: Rust validation
 on:
   push:
-    branches: ['fix/rust-security-remediation']
+    branches: ['cleanup/rust-core']
     paths: ['rust/**', '.github/workflows/managed-dependencies.yml']
   pull_request:
     branches: ['feat/rust-port', 'feat/managed-dependencies']
