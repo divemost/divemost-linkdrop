@@ -11,9 +11,9 @@ This is a port, not a visual redesign. Reference the root Linkdrop.cs, Controls.
 
 ## Settings
 - General, YouTube sign-in and Advanced sections. General uses horizontal settings rows: label and description on the left, aligned dropdown or button on the right. Normal System/Light/Dark dropdown, dependency management and application updates.
-- Dependency management: name with small muted version beside it; separate live status below. Update-all action; compact individual repair/manual actions only when necessary. Details above progress and live transfer stats.
+- Dependency management: name with small muted version beside it; separate local verification status below, GitHub link on the right. Check again only; users install and update dependencies themselves. No dependency download or update notifications.
 - First successful setup is remembered; later startup checks in background. Block downloads when required tools are missing.
-- Notify only confirmed updates, deferred during operations/modal dialogs. No credentials in update requests.
+- No remote dependency update checks or dependency update notifications; preserve the application release link.
 
 ## Palette
 Dark: background #161C1E, surface #20282B, text #EBF2F1, muted #BECDCD, primary #60D8C5, on-primary #0D2824, border #667B7C, track #354244.
