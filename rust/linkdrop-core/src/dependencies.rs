@@ -190,11 +190,30 @@ fn probe_external(i:usize,paths:Vec<PathBuf>,cancel:&AtomicBool)->(Option<(PathB
     (None,broken)
 }
 pub fn tools(rows:&[ToolStatus])->Option<Tools>{if rows.len()!=3||!rows.iter().all(|t|t.usable){return None}Some(Tools{ytdlp:rows[0].path.clone()?,ffmpeg:rows[1].path.clone()?,deno:rows[2].path.clone()?})}
-fn scan_rows(tx:&Sender,cancel:&AtomicBool)->Vec<ToolStatus>{
+// A post-update check must inspect the original discovery path, not silently
+// fall back to another approved executable on PATH.
+fn probe_selected(i:usize,path:&Path,cancel:&AtomicBool)->ToolStatus{
+    let mut t=blank(i);
+    t.path=Some(path.to_owned());
+    let Some(ids)=identities(i,path)else{
+        t.status="Selected installation missing or unusable after update".into();return t
+    };
+    if !ids.iter().all(trust::is_approved){
+        t.approval=ids;t.status="Updated executable approval required".into();return t
+    }
+    if let Some(version)=probe_path(i,path,cancel,true){
+        t.version=version;t.usable=true;t.status="Installed — verified".into();
+    }else{t.status="Selected installation incompatible or unusable after update".into();}
+    t
+}
+fn scan_rows(tx:&Sender,cancel:&AtomicBool,selected:Option<(usize,&Path)>)->Vec<ToolStatus>{
     let mut rows=empty();
     for i in 0..3{
         if cancel.load(Ordering::Acquire){break}
-        rows[i]=probe(i,cancel);
+        rows[i]=match selected{
+            Some((index,path)) if i==index=>probe_selected(i,path,cancel),
+            _=>probe(i,cancel),
+        };
         if let Some(path)=&rows[i].path{engine::log(tx,format!("{}: {}",rows[i].name,path.display()));}
         if rows[i].usable{
             if let Some(path)=&rows[i].path{
@@ -216,7 +235,7 @@ fn scan_rows(tx:&Sender,cancel:&AtomicBool)->Vec<ToolStatus>{
     rows
 }
 pub fn scan(tx:Sender,cancel:Arc<AtomicBool>){
-    let rows=scan_rows(&tx,&cancel);
+    let rows=scan_rows(&tx,&cancel,None);
     if !cancel.load(Ordering::Acquire){engine::send(&tx,Event::ManagerApproval(pending_manager_approval()));}
     let cancelled=cancel.load(Ordering::Acquire);
     let ok=tools(&rows).is_some()&&!cancelled;
@@ -226,6 +245,9 @@ pub fn upgrade(tx:Sender,index:usize,expected:Package){
     // Once a package transaction begins, never terminate it through the media
     // cancellation mechanism. The UI defers closure until this worker returns.
     let cancel=AtomicBool::new(false);
+    let mut selected=None;
+    let mut manager_identity=None;
+    let mut old_version=None;
     let success=(||{
         if index>=SPECS.len(){return false}
         let row=probe(index,&cancel);
@@ -235,11 +257,24 @@ pub fn upgrade(tx:Sender,index:usize,expected:Package){
             engine::log(&tx,"Package ownership changed; update refused.".into());return false
         }
         engine::send(&tx,Event::Status(format!("Updating {} with {}…",row.name,actual.manager.name())));
+        let Ok(manager)=trust::require(&actual.executable)else{return false};
         if package_updates::check(&actual,&cancel)!=Update::Available{
             engine::log(&tx,"Update is no longer confirmed; no package command executed.".into());return false
         }
         let Some(args)=package_updates::upgrade_args(&actual)else{return false};
-        if trust::require(&actual.executable).is_err(){engine::log(&tx,"Package manager approval changed; update refused.".into());return false}
+        if trust::require(&actual.executable).ok().as_ref()!=Some(&manager){
+            engine::log(&tx,"Package manager identity changed; update refused.".into());return false
+        }
+        // Reconfirm the selected installation immediately before launching.
+        if package_updates::owner(index,path,&cancel).as_ref()!=Some(&actual)||
+            trust::require(path).ok().is_none_or(|id|id.resolved!=actual.selected)||
+            trust::require(&actual.executable).ok().as_ref()!=Some(&manager){
+            engine::log(&tx,"Selected installation or manager changed; update refused.".into());return false
+        }
+        if index==1&&identities(index,path).is_none_or(|ids|!ids.iter().all(trust::is_approved)){
+            engine::log(&tx,"FFmpeg or FFprobe approval changed; update refused.".into());return false
+        }
+        selected=Some(path.clone());manager_identity=Some(manager);old_version=Some(row.version.clone());
         let result=engine::run_package_process(&actual.executable,&args,|line|engine::log(&tx,line.to_owned()));
         match result{
             Ok(r)=>r.success&&r.verified,
@@ -247,10 +282,27 @@ pub fn upgrade(tx:Sender,index:usize,expected:Package){
         }
     })();
     engine::send(&tx,Event::Status("Rechecking installed executables…".into()));
-    let rows=scan_rows(&tx,&cancel);
+    let rows=scan_rows(&tx,&cancel,selected.as_deref().map(|p|(index,p)));
     engine::send(&tx,Event::ManagerApproval(pending_manager_approval()));
-    let ready=tools(&rows).is_some();
-    engine::send(&tx,Event::Finished(if success&&ready{"Package-manager command completed; tools verified".into()}else{"Update not verified — review dependency details".into()},success&&ready));
+    let post=selected.as_ref().and_then(|path|{
+        if trust::require(&expected.executable).ok().as_ref()!=manager_identity.as_ref(){return None}
+        let package=package_updates::owner(index,path,&cancel)?;
+        if !package_updates::same_installation(&expected,&package){return None}
+        Some(package)
+    });
+    let row=rows.get(index);
+    let verified=success&&post.is_some()&&row.is_some_and(|r|{
+        r.usable&&r.package.as_ref()==post.as_ref()&&old_version.as_ref()!=Some(&r.version)
+    });
+    let awaiting_approval=success&&post.is_some()&&row.is_some_and(|r|!r.approval.is_empty());
+    let message=if verified{
+        "Selected dependency updated and verified"
+    }else if awaiting_approval{
+        "Package command completed — approve the updated executable before verification"
+    }else{
+        "Update not verified — review dependency details"
+    };
+    engine::send(&tx,Event::Finished(message.into(),verified&&tools(&rows).is_some()));
 }
 #[cfg(test)]mod tests{
     use super::*;
@@ -287,6 +339,14 @@ pub fn upgrade(tx:Sender,index:usize,expected:Package){
         assert!(ffmpeg_capabilities(&encoders,&muxers));
         assert!(!ffmpeg_capabilities(&encoders[..4],&muxers));
         assert!(!table_has(&[" A..... libmp3lame_other".into()],"libmp3lame"));
+    }
+    #[test]fn targeted_probe_does_not_fall_back_when_selected_path_is_missing(){
+        let dir=tempfile::tempdir().unwrap();
+        let path=dir.path().join("missing");
+        let row=probe_selected(0,&path,&AtomicBool::new(false));
+        assert_eq!(row.path.as_deref(),Some(path.as_path()));
+        assert!(!row.usable);
+        assert!(row.approval.is_empty());
     }
     #[test]fn missing_tools_are_not_ready(){
         let rows=empty();assert!(tools(&rows).is_none());
