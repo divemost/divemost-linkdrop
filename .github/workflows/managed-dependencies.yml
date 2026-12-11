@@ -40,8 +40,8 @@ jobs:
                 printf '%s\t%s\tno\n' "$target" "$crate" >> advisory-exposure.tsv
               fi
             done
-            if grep -E '(^|[[:space:]])(iced_wgpu|cryoglyph|lru|ravif|rav1e|paste|rustybuzz|resvg|usvg) v' "dependency-trees/$target.txt"; then
-              echo "::error::Unexpected GPU cache, image-codec or runtime SVG dependency in the active $target build graph."
+            if grep -E '(^|[[:space:]])(iced_wgpu|cryoglyph|lru|ravif|rav1e|paste|rustybuzz|resvg|usvg|zbus_names|zvariant|zvariant_derive|mundy) v|zbus v5\.' "dependency-trees/$target.txt"; then
+              echo "::error::Unexpected retired dependency in the active $target build graph."
               exit 1
             fi
           done
