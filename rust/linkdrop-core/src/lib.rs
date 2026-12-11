@@ -200,3 +200,26 @@ mod credentials;
 
 
 pub mod package_updates;
+
+pub use credentials::cleanup_abandoned as cleanup_credential_sessions;
+/// Running Linkdrop elevated would turn dependency discovery into privileged
+/// execution of user-controlled binaries. Failure to query elevation fails closed.
+pub fn unprivileged_session()->std::io::Result<bool>{
+    #[cfg(unix)] {Ok(unsafe{libc::geteuid()}!=0)}
+    #[cfg(windows)] {
+        use windows_sys::Win32::{
+            Foundation::{CloseHandle,HANDLE},
+            Security::{GetTokenInformation,TokenElevation,TOKEN_ELEVATION,TOKEN_QUERY},
+            System::Threading::{GetCurrentProcess,OpenProcessToken},
+        };
+        use std::{mem::{size_of,zeroed},ptr::null_mut,io};
+        unsafe{
+            let mut handle:HANDLE=null_mut();
+            if OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&mut handle)==0{return Err(io::Error::last_os_error())}
+            let mut elevation:TOKEN_ELEVATION=zeroed();let mut size=0;
+            let ok=GetTokenInformation(handle,TokenElevation,(&mut elevation as *mut TOKEN_ELEVATION).cast(),size_of::<TOKEN_ELEVATION>() as u32,&mut size);
+            let result=if ok==0{Err(io::Error::last_os_error())}else{Ok(elevation.TokenIsElevated==0)};
+            CloseHandle(handle);result
+        }
+    }
+}
