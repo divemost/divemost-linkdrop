@@ -1,0 +1,36 @@
+name: Dependency discovery and package updates validation
+on:
+  push:
+    branches: ['feat/managed-dependencies']
+    paths: ['rust/**', '.github/workflows/managed-dependencies.yml']
+  pull_request:
+    branches: ['feat/rust-port']
+    paths: ['rust/**', '.github/workflows/managed-dependencies.yml']
+permissions:
+  contents: read
+concurrency:
+  group: managed-dependencies-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04, macos-15, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install Linux build prerequisites
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libxkbcommon-dev libwayland-dev libgtk-3-dev libdbus-1-dev libudev-dev
+      - name: Check native toolchain
+        run: rustc --version
+      - name: Test core, executable discovery, package-update arguments and process lifecycle
+        run: cargo test --manifest-path rust/linkdrop-core/Cargo.toml
+      - name: Compile desktop interface
+        run: cargo check --manifest-path rust/linkdrop-desktop/Cargo.toml

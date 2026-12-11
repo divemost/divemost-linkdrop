@@ -1,28 +1,76 @@
 # Linkdrop Rust — 0.25.0-alpha.1
 
-Experimental Rust/Iced port. Windows x64 is the public alpha target; Linux x64 and macOS arm64/x86_64 are development builds. The WinForms 0.24.0 prerelease remains the reference. The Rust executable is a separate preview and does not migrate or overwrite the Windows settings.
+Experimental Rust/Iced port. Windows x64 is the public alpha target; Linux x64 and macOS arm64/x86_64 are development builds. WinForms 0.24.0 is the UI reference. Rust uses separate settings.
 
-## Build
-Install stable Rust with MSVC build tools. From the repository root:
-- cargo test --manifest-path rust/linkdrop-core/Cargo.toml
-- cargo build --release --manifest-path rust/linkdrop-desktop/Cargo.toml
-- Run rust/linkdrop-desktop/target/release/Linkdrop.exe.
+## Required dependencies
 
-### macOS development builds
-Install Xcode Command Line Tools, stable Rust, and Homebrew dependencies:
-`brew install yt-dlp ffmpeg deno`.
-Run the same Cargo commands above on macOS, then open the executable from Terminal or the CI-produced Linkdrop.app. Finder launches discover native Homebrew paths even without the shell PATH. CI creates separate Apple Silicon and Intel .app ZIP artifacts; these are ad-hoc signed for development only, not Developer ID signed or notarized. The oldest supported macOS version is not yet established. Do not bypass system security checks for untrusted downloads.
+Linkdrop is distributed without yt-dlp, FFmpeg, FFprobe or Deno. Install and maintain these tools yourself. Linkdrop checks existing installations, displays their versions and links to the projects. It never installs missing dependencies or distributes binaries. You can explicitly approve upgrades of existing, verified WinGet or Homebrew packages from the dependency manager.
 
-### Linux development builds
-Install yt-dlp, FFmpeg (including ffprobe), Deno and the required desktop libraries. Build with Cargo or use the Linux development artifact. Distribution packages and automatic dependency installation are not yet provided.
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp) — [releases](https://github.com/yt-dlp/yt-dlp/releases)
+- [FFmpeg and FFprobe](https://github.com/FFmpeg/FFmpeg) — [binary download instructions](https://ffmpeg.org/download.html)
+- [Deno](https://github.com/denoland/deno) — [releases](https://github.com/denoland/deno/releases)
 
-## Implemented in source
-HTTP(S) URL validation and sequential batches, typed video/audio options, yt-dlp process execution, cancellation, bounded event/log queues, anonymous-first direct YouTube sign-in retries, temporary cookie preparation, cross-platform dependency discovery and Windows WinGet install/update, live package status, settings persistence and instance locking. Iced UI uses the existing logo, theme colours, compact progress/action row, General settings description/control rows, sign-in and advanced pages, and dependency notifications.
+### Windows
 
-## Release gates / known limitations
-- Windows compilation, regression tests and live GUI/download/setup tests are required before advertising parity.
-- Settings and notifications currently use in-window pages, not separate native dialogs. System theme sampled at startup. Single-instance guard prevents another Rust instance but does not activate the first or coordinate with WinForms.
-- Dependency updates use WinGet on Windows; other OS installers are not implemented. Progress depends on available output. No automatic application replacement or signed update verification yet; the app opens GitHub releases.
-- Process-tree termination is best effort, not a Windows Job Object. Validate cancellation, inherited pipes and credential cleanup before distribution.
-- Firefox/LibreWolf profile selection is manual. No automated profile discovery. No cookie data is persisted by settings.
-- No code signing or resolved dependency license audit yet; do not treat as production-ready. Only ship Windows x64 as a clearly marked public alpha after build/tests and review. Linux/macOS development artifacts are not public releases; native GUI validation, platform-specific packaging review and macOS Developer ID signing/notarization remain outstanding.
+WinGet is recommended if available (Microsoft App Installer). Run the following in a terminal **only for packages that are missing**:
+
+```powershell
+winget install --id yt-dlp.yt-dlp --exact
+winget install --id Gyan.FFmpeg --exact
+winget install --id DenoLand.Deno --exact
+```
+
+Scoop, Chocolatey and standalone binaries are also supported when the executables are available in the discovered locations. Restart Linkdrop after changing PATH if needed.
+
+### macOS
+
+Homebrew is not included with macOS. If you choose this recommended method, install Homebrew from [brew.sh](https://brew.sh) first, then install only the missing packages:
+
+```sh
+brew install yt-dlp ffmpeg deno
+```
+
+Homebrew is not a runtime requirement if the tools are installed by another method. Linkdrop searches the standard Homebrew and MacPorts locations even when launched from Finder.
+
+### Linux
+
+Homebrew is the recommended optional integration for in-app dependency upgrades, including on immutable desktops such as Bazzite. Install it from [brew.sh](https://brew.sh) if desired, then run `brew install yt-dlp ffmpeg deno` **only for missing tools**. Existing distribution-installed tools remain usable; do not install duplicate Homebrew copies just to enable the Update button.
+
+Alternatively, use your distribution's package manager or trusted upstream downloads. Package versions and names vary by distribution. For Debian/Ubuntu, for example:
+
+```sh
+sudo apt install yt-dlp ffmpeg
+```
+
+Install Deno using its [official installation instructions](https://docs.deno.com/runtime/getting_started/installation/). Distribution packages can lag upstream versions, especially yt-dlp; consider the official standalone binary or pipx if the packaged version no longer works. On immutable distributions, ensure that tools are available to the host application rather than only inside a container. Do not mix package-manager and standalone copies unnecessarily.
+
+### Detection and updates
+
+- Existing PATH entries, Windows registry PATH/App Paths, WinGet links, common Scoop/Chocolatey/user locations, Homebrew/MacPorts and portable tools are searched.
+- A working installation is reused; missing or broken executables are reported. FFmpeg and FFprobe must have matching versions in the same directory.
+- Arbitrary custom locations are not scanned. Add such tools to PATH or place them in a `tools/` folder next to Linkdrop (beside the .app bundle on macOS).
+- The first successful verification is remembered. Subsequent startups verify tools in the background. Downloads require all tools to be verified. Use Settings > General > Manage dependencies > Check again after installing or updating them.
+- Use the original installation method. For an executable verified to belong to a supported WinGet portable package or Homebrew formula, the manager offers an Update button. It checks the package manager's reported catalog status, not independent upstream release versions. Homebrew metadata may need refreshing with `brew update`; WinGet source or ownership uncertainty is reported conservatively.
+- Updates are individually approved and target the exact existing package; the package manager may also upgrade dependencies or request authorization. Linkdrop does not elevate itself, install a package manager, modify PATH, run system-wide upgrades or terminate an active package transaction. APT, DNF, Pacman, Scoop, Chocolatey and standalone installations can be detected but must be updated externally in this version. Some WinGet installation layouts cannot be reliably associated with their package and remain manual.
+
+## Build from source
+
+Install stable Rust and the platform build prerequisites (MSVC build tools on Windows, Xcode Command Line Tools on macOS, desktop development libraries on Linux).
+
+```sh
+cargo test --manifest-path rust/linkdrop-core/Cargo.toml
+cargo build --release --manifest-path rust/linkdrop-desktop/Cargo.toml
+```
+
+Run `rust/linkdrop-desktop/target/release/Linkdrop.exe` on Windows or `Linkdrop` on Linux/macOS, or the CI-produced macOS .app.
+
+## Current implementation and limitations
+
+HTTP(S) URL validation and sequential batches, typed video/audio options, yt-dlp subprocess management, cancellation, bounded event/log queues, anonymous-first direct YouTube sign-in retries, temporary cookie preparation, cross-platform dependency discovery, settings persistence and instance locking. Iced uses the original logo, colours, compact action row and description/control settings layout.
+
+- Practical GUI/download/setup tests and dependency compatibility checks are required before advertising parity.
+- Settings use in-window pages. System theme sampled at startup. Single-instance guard prevents another Rust instance but does not activate the existing one or coordinate with WinForms.
+- No automatic application replacement or signed update verification yet; the app opens GitHub releases.
+- Process-tree termination is best effort. Validate cancellation, inherited pipes and credential cleanup before distribution.
+- Firefox/LibreWolf profile selection is manual. No cookie data is persisted by settings.
+- No code signing or resolved Rust dependency license audit yet. macOS development artifacts use ad-hoc signing; Developer ID signing/notarization and minimum OS compatibility remain outstanding.

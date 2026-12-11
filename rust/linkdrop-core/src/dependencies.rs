@@ -1,113 +1,221 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-use crate::engine::{self,Event,Sender,Tools};
-use std::{path::{Path,PathBuf},sync::{atomic::{AtomicBool,Ordering},Arc},time::{Duration,Instant}};
+//! Discover user-installed tools; explicitly approved upgrades use their verified package manager.
+use crate::{engine::{self,Event,Sender,Tools},package_updates::{self,Package,Update}};
+use std::{collections::HashSet,path::{Path,PathBuf},sync::{atomic::{AtomicBool,Ordering},Arc},time::Duration};
+
 #[derive(Debug,Clone)]
-pub struct ToolStatus{pub name:&'static str,pub id:&'static str,pub path:Option<PathBuf>,pub version:String,pub status:String,pub usable:bool,pub update:bool,pub managed:bool}
-const SPECS:[(&str,&str,&str,&str);3]=[("yt-dlp","yt-dlp","yt-dlp.yt-dlp","--version"),("FFmpeg","ffmpeg","Gyan.FFmpeg","-version"),("Deno","deno","DenoLand.Deno","--version")];
-pub fn find(name:&str)->Option<PathBuf>{
-    let exe=if cfg!(windows){format!("{name}.exe")}else{name.to_owned()};
-    let mut dirs=Vec::new();
-    if let Ok(p)=std::env::current_exe(){if let Some(dir)=p.parent(){dirs.push(dir.join("tools"));}}
-    #[cfg(windows)] if let Some(local)=std::env::var_os("LOCALAPPDATA"){dirs.push(PathBuf::from(local).join("Microsoft").join("WinGet").join("Links"));}
-    if let Some(path)=std::env::var_os("PATH"){dirs.extend(std::env::split_paths(&path));}
-    // Finder-launched .app bundles do not inherit an interactive shell's PATH.
-    // Respect explicit PATH first; then try the native Homebrew prefix.
-    #[cfg(target_os="macos")] {
-        #[cfg(target_arch="aarch64")] dirs.push(PathBuf::from("/opt/homebrew/bin"));
-        #[cfg(target_arch="x86_64")] dirs.push(PathBuf::from("/usr/local/bin"));
-        dirs.push(PathBuf::from("/usr/local/bin"));
-        dirs.push(PathBuf::from("/usr/bin"));
-        if let Ok(p)=std::env::current_exe(){
-            if let Some(parent)=p.parent().and_then(Path::parent).and_then(Path::parent).and_then(Path::parent){
-                if p.parent().and_then(Path::file_name).is_some_and(|n|n=="MacOS"){dirs.push(parent.join("tools"));}
+pub struct ToolStatus{
+    pub name:&'static str,pub id:&'static str,pub path:Option<PathBuf>,pub version:String,pub status:String,
+    pub usable:bool,pub package:Option<Package>,
+}
+const SPECS:[(&str,&str,&str);3]=[("yt-dlp","yt-dlp","--version"),("FFmpeg","ffmpeg","-version"),("Deno","deno","--version")];
+fn executable(name:&str)->String{if cfg!(windows){format!("{name}.exe")}else{name.to_owned()}}
+fn is_executable(p:&Path)->bool{
+    if !p.is_file(){return false}
+    #[cfg(unix)] {use std::os::unix::fs::PermissionsExt;return p.metadata().is_ok_and(|m|m.permissions().mode()&0o111!=0)}
+    #[cfg(not(unix))] {true}
+}
+fn paths_from(value:std::ffi::OsString,dirs:&mut Vec<PathBuf>){dirs.extend(std::env::split_paths(&value));}
+#[cfg(windows)]
+fn windows_registered_paths(name:&str,dirs:&mut Vec<PathBuf>,files:&mut Vec<PathBuf>){
+    use winreg::{enums::{HKEY_CURRENT_USER,HKEY_LOCAL_MACHINE,KEY_READ,KEY_WOW64_32KEY,KEY_WOW64_64KEY},RegKey};
+    fn expand(s:&str)->String{
+        let mut result=String::new();let mut rest=s;
+        while let Some(start)=rest.find('%'){
+            result.push_str(&rest[..start]);rest=&rest[start+1..];
+            let Some(end)=rest.find('%')else{result.push('%');result.push_str(rest);return result};
+            let key=&rest[..end];match std::env::var(key){Ok(v)=>result.push_str(&v),Err(_)=>{result.push('%');result.push_str(key);result.push('%');}}
+            rest=&rest[end+1..];
+        }result.push_str(rest);result
+    }
+    for (h,key) in [(HKEY_CURRENT_USER,"Environment"),(HKEY_LOCAL_MACHINE,r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment")]{
+        if let Ok(k)=RegKey::predef(h).open_subkey(key){
+            if let Ok(path)=k.get_value::<String,_>("Path"){paths_from(expand(&path).into(),dirs);}
+        }
+    }
+    for h in [HKEY_CURRENT_USER,HKEY_LOCAL_MACHINE]{
+        let key=format!(r"Software\Microsoft\Windows\CurrentVersion\App Paths\{}",executable(name));
+        for access in [KEY_READ,KEY_READ|KEY_WOW64_64KEY,KEY_READ|KEY_WOW64_32KEY]{
+            if let Ok(k)=RegKey::predef(h).open_subkey_with_flags(&key,access){
+                if let Ok(p)=k.get_value::<String,_>(""){files.push(PathBuf::from(expand(&p).trim_matches('"')));}
             }
         }
     }
-    dirs.into_iter().filter(|p|p.is_absolute()).map(|p|p.join(&exe)).find(|p| {
-        if !p.is_file(){return false}
-        #[cfg(unix)] {
-            use std::os::unix::fs::PermissionsExt;
-            return p.metadata().is_ok_and(|m|m.permissions().mode()&0o111!=0);
-        }
-        #[cfg(not(unix))] {true}
-    })
 }
-pub fn empty()->Vec<ToolStatus>{SPECS.iter().map(|(name,_,id,_)|ToolStatus{name,id,path:None,version:String::new(),status:"Checking…".into(),usable:false,update:false,managed:false}).collect()}
+pub(crate) fn candidates(name:&str)->Vec<PathBuf>{
+    let exe=executable(name);let mut dirs=Vec::new();let mut files=Vec::new();
+    if let Some(path)=std::env::var_os("PATH"){paths_from(path,&mut dirs);}
+    // Per-user package-manager locations, including a freshly installed WinGet
+    // package before the parent process has received an updated PATH.
+    #[cfg(windows)] {
+        windows_registered_paths(name,&mut dirs,&mut files);
+        if let Some(local)=std::env::var_os("LOCALAPPDATA"){
+            let local=PathBuf::from(local);dirs.push(local.join("Microsoft/WinGet/Links"));
+            dirs.push(local.join("Programs"));
+        }
+        if let Some(p)=std::env::var_os("ProgramFiles"){dirs.push(PathBuf::from(p).join("WinGet/Links"));}
+        if let Some(p)=std::env::var_os("ChocolateyInstall"){dirs.push(PathBuf::from(p).join("bin"));}
+        if let Some(p)=std::env::var_os("SCOOP"){dirs.push(PathBuf::from(p).join("shims"));}
+    }
+    if let Some(home)=directories::BaseDirs::new(){
+        let h=home.home_dir();
+        dirs.extend([h.join(".local/bin"),h.join(".deno/bin"),h.join(".cargo/bin"),h.join("bin")]);
+        #[cfg(windows)] dirs.push(h.join("scoop/shims"));
+    }
+    if let Some(p)=std::env::var_os("DENO_INSTALL"){dirs.push(PathBuf::from(p).join("bin"));}
+    if let Some(p)=std::env::var_os("PIPX_BIN_DIR"){dirs.push(PathBuf::from(p));}
+    if let Some(p)=std::env::var_os("CARGO_HOME"){dirs.push(PathBuf::from(p).join("bin"));}
+    #[cfg(unix)] dirs.extend([PathBuf::from("/usr/local/bin"),PathBuf::from("/usr/bin"),PathBuf::from("/bin")]);
+    #[cfg(target_os="macos")] dirs.extend([PathBuf::from("/opt/homebrew/bin"),PathBuf::from("/opt/local/bin")]);
+    #[cfg(target_os="linux")] {
+        dirs.push(PathBuf::from("/home/linuxbrew/.linuxbrew/bin"));
+        if let Some(home)=directories::BaseDirs::new(){dirs.push(home.home_dir().join(".linuxbrew/bin"));}
+    }
+    // Explicit, portable tools are also external; never overwrite them.
+    if let Ok(p)=std::env::current_exe(){
+        if let Some(dir)=p.parent(){dirs.push(dir.join("tools"));}
+        #[cfg(target_os="macos")] if let Some(parent)=p.parent().and_then(Path::parent).and_then(Path::parent).and_then(Path::parent){
+            if p.parent().and_then(Path::file_name).is_some_and(|n|n=="MacOS"){dirs.push(parent.join("tools"));}
+        }
+    }
+    files.extend(dirs.into_iter().filter(|p|p.is_absolute()).map(|p|p.join(&exe)));
+    let mut seen=HashSet::new();
+    files.into_iter().filter(|p|p.is_absolute()&&p.exists()&&seen.insert(p.clone())).collect()
+}
+pub fn find(name:&str)->Option<PathBuf>{candidates(name).into_iter().find(|p|is_executable(p))}
+fn probe_path(i:usize,path:&Path,cancel:&AtomicBool)->Option<String>{
+    if cancel.load(Ordering::Acquire)||!is_executable(path){return None}
+    let mut args=vec![SPECS[i].2.to_owned()];
+    if i==0{args.splice(0..0,["--ignore-config".into(),"--no-plugin-dirs".into()]);}
+    let result=engine::run_process(path,&args,cancel,Some(Duration::from_secs(8)),|_|{}).ok()?;
+    if !result.success{return None}
+    let version=result.captured.iter().find_map(|s|{
+        let v=match i{
+            0=>s.trim(),
+            1=>s.strip_prefix("ffmpeg version ")?.split_whitespace().next()?,
+            _=>s.strip_prefix("deno ")?.split_whitespace().next()?,
+        };
+        if v.is_empty()||!v.bytes().any(|b|b.is_ascii_digit()){None}else{Some(v.chars().take(80).collect::<String>())}
+    })?;
+    if i==1{
+        // yt-dlp uses --ffmpeg-location pointing at this directory. Do not mix
+        // FFmpeg with an unrelated FFprobe installation elsewhere on PATH.
+        let p=path.parent()?.join(executable("ffprobe"));
+        if !is_executable(&p){return None}
+        let result=engine::run_process(&p,&["-version".into()],cancel,Some(Duration::from_secs(8)),|_|{}).ok()?;
+        if !result.success{return None}
+        let matching=result.captured.iter().any(|s|s.strip_prefix("ffprobe version ").and_then(|v|v.split_whitespace().next()).is_some_and(|v|v==version));
+        if !matching{return None}
+    }
+    Some(version)
+}
+fn blank(i:usize)->ToolStatus{ToolStatus{name:SPECS[i].0,id:SPECS[i].1,path:None,version:String::new(),status:"Checking…".into(),usable:false,package:None}}
+pub fn empty()->Vec<ToolStatus>{(0..3).map(blank).collect()}
 fn probe(i:usize,cancel:&AtomicBool)->ToolStatus{
-    let (name,exe,id,arg)=SPECS[i];let path=find(exe);
-    let mut t=ToolStatus{name,id,path:path.clone(),version:String::new(),status:"Not installed".into(),usable:false,update:false,managed:false};
-    if let Some(p)=path{
-        let mut args=vec![arg.to_owned()];if i==0{args.splice(0..0,["--ignore-config".into(),"--no-plugin-dirs".into()]);}
-        if let Ok(r)=engine::run_process(&p,&args,cancel,Some(Duration::from_secs(8)),|_|{}){
-            t.usable=r.success;
-            if t.usable {
-                t.version=r.captured.first().map(|s|{let v=if i==1{s.split_whitespace().nth(2).unwrap_or("")}else if i==2{s.split_whitespace().nth(1).unwrap_or("")}else{s.trim()};v.chars().take(36).collect()}).unwrap_or_default();
-                if i==1{t.usable=find("ffprobe").is_some_and(|p|engine::run_process(&p,&["-version".into()],cancel,Some(Duration::from_secs(8)),|_|{}).is_ok_and(|r|r.success));}
-            }
-        }
-        t.status=if t.usable{"Installed — update not checked".into()}else{"Installation not verified".into()};
-    }t
-}
-fn query_catalog(winget:&Path,cancel:&AtomicBool,updates:bool)->Option<Vec<String>>{
-    let mut args=vec!["list".into(),"--source".into(),"winget".into(),"--accept-source-agreements".into(),"--disable-interactivity".into()];
-    if updates{args.push("--upgrade-available".into())}
-    let r=engine::run_process(winget,&args,cancel,Some(Duration::from_secs(45)),|_|{}).ok()?;
-    // APPINSTALLER_CLI_ERROR_NO_APPLICATIONS_FOUND / no applicable update may return
-    // a nonzero code. Treat unknown results conservatively rather than claim freshness.
-    r.success.then_some(r.captured)
-}
-fn contains_id(lines:&[String],id:&str)->bool{lines.iter().any(|line|line.split_whitespace().any(|part|part.eq_ignore_ascii_case(id)))}
-fn verify_catalog(rows:&mut[ToolStatus],cancel:&AtomicBool){
-    if !cfg!(windows){return;}
-    if let Some(w)=find("winget"){
-        let installed=query_catalog(&w,cancel,false);let updates=query_catalog(&w,cancel,true);
-        for t in rows.iter_mut(){
-            t.managed=installed.as_ref().is_some_and(|lines|contains_id(lines,t.id));
-            t.update=t.usable&&t.managed&&updates.as_ref().is_some_and(|lines|contains_id(lines,t.id));
-            if t.usable{t.status=if t.update{"New version available"}else if t.managed&&updates.is_some(){"Up to date"}else{"Installed — update unverified"}.into();}
-        }
+    let mut t=blank(i);
+    // Inspect all candidates, not just the first PATH hit. Canonicalizing for
+    // de-duplication must not change the path used to locate matching FFprobe.
+    let (existing,broken)=probe_external(i,candidates(t.id),cancel);
+    if let Some((path,version))=existing{
+        t.path=Some(path);t.version=version;t.usable=true;t.status="Installed — verified".into();return t
     }
+    t.path=broken;
+    t.status=if cancel.load(Ordering::Acquire){"Check cancelled"}else if t.path.is_some(){"Existing installation unusable — repair externally"}else{"Not installed"}.into();
+    t
 }
+fn probe_external(i:usize,paths:Vec<PathBuf>,cancel:&AtomicBool)->(Option<(PathBuf,String)>,Option<PathBuf>){
+    let mut seen=HashSet::new();let mut broken=None;
+    for p in paths{
+        if cancel.load(Ordering::Acquire){break}
+        if !seen.insert(if i==1{p.clone()}else{fs_key(&p)}){continue}
+        if let Some(version)=probe_path(i,&p,cancel){return (Some((p,version)),broken)}
+        if broken.is_none(){broken=Some(p);}
+    }
+    (None,broken)
+}
+fn fs_key(p:&Path)->PathBuf{std::fs::canonicalize(p).unwrap_or_else(|_|p.to_owned())}
 pub fn tools(rows:&[ToolStatus])->Option<Tools>{if rows.len()!=3||!rows.iter().all(|t|t.usable){return None}Some(Tools{ytdlp:rows[0].path.clone()?,ffmpeg:rows[1].path.clone()?,deno:rows[2].path.clone()?})}
 fn scan_rows(tx:&Sender,cancel:&AtomicBool)->Vec<ToolStatus>{
-    let mut rows=empty();for i in 0..3{rows[i]=probe(i,cancel);engine::send(tx,Event::ToolState(rows.clone()));}
-    verify_catalog(&mut rows,cancel);engine::send(tx,Event::ToolState(rows.clone()));rows
-}
-pub fn scan(tx:Sender,cancel:Arc<AtomicBool>){let rows=scan_rows(&tx,&cancel);let ok=tools(&rows).is_some();engine::send(&tx,Event::Finished(if ok{"Dependency check complete".into()}else{"Required dependencies need attention".into()},ok));}
-fn transfer(line:&str)->Option<(f64,f64)>{
-    let line=line.replace('\r'," ");let words:Vec<&str>=line.split_whitespace().collect();
-    fn amount(v:&str,u:&str)->Option<f64>{let n=v.replace(',',".").parse::<f64>().ok()?;let scale=match u.to_ascii_lowercase().as_str(){"b"|"bytes"=>1.,"kb"|"kib"=>1024.,"mb"|"mib"=>1048576.,"gb"|"gib"=>1073741824.,_=>return None};Some(n*scale)}
-    for i in 2..words.len().saturating_sub(2){if words[i]=="/"{let n=amount(words[i-2],words[i-1])?;let total=amount(words[i+1],words[i+2])?;if total>0.&&n>=0.&&n<=total{return Some((n,total))}}}None
-}
-pub fn install(tx:Sender,cancel:Arc<AtomicBool>,mut rows:Vec<ToolStatus>){
-    if !cfg!(windows){engine::send(&tx,Event::Finished("Install dependencies separately on Linux or macOS, then check again.".into(),false));return;}
-    let Some(w)=find("winget") else{engine::send(&tx,Event::Finished("WinGet unavailable. Install Microsoft App Installer or the required tools manually.".into(),false));return};
-    let targets:Vec<usize>=(0..3).filter(|&i|!rows[i].usable||rows[i].update).collect();
-    for &i in &targets{rows[i].status="Pending".into();}
-    engine::send(&tx,Event::ToolState(rows.clone()));
-    let mut ok=true;
-    for (number,&i) in targets.iter().enumerate(){
-        if cancel.load(Ordering::Acquire){ok=false;break}
-        let update=rows[i].usable&&rows[i].update;
-        let repair=!rows[i].usable&&rows[i].managed;
-        let verb=if update{"upgrade"}else{"install"};
-        let name=rows[i].name;rows[i].status=if update{"Updating…"}else{"Installing…"}.into();
-        engine::send(&tx,Event::ToolState(rows.clone()));
-        engine::send(&tx,Event::Status(format!("{} of {} — {name}",number+1,targets.len())));
-        let mut args:Vec<String>=[verb,"--id",rows[i].id,"--exact","--source","winget","--accept-source-agreements","--accept-package-agreements","--disable-interactivity"].iter().map(|x|x.to_string()).collect();
-        if !update&&!repair{args.extend(["--scope".into(),"user".into()]);}if repair{args.push("--force".into());}
-        let mut sample:Option<(f64,Instant)>=None;
-        let result=engine::run_process(&w,&args,&cancel,Some(Duration::from_secs(900)),|line|{
-            engine::log(&tx,line.to_owned());
-            if let Some((bytes,total))=transfer(line){let speed=sample.and_then(|(old,at)|{let dt=at.elapsed().as_secs_f64();(dt>0.15&&bytes>=old).then_some((bytes-old)/dt/1048576.)});let desc=format!("{:.1} / {:.1} MiB{}",bytes/1048576.,total/1048576.,speed.map(|s|format!(" · ~{s:.1} MiB/s")).unwrap_or_default());let _=tx.try_send(Event::Progress((bytes/total*100.) as f32,desc));sample=Some((bytes,Instant::now()));}
-        });
-        rows[i].status="Verifying installation…".into();engine::send(&tx,Event::ToolState(rows.clone()));
-        rows[i]=probe(i,&cancel);verify_catalog(&mut rows[i..i+1],&cancel);
-        if !result.is_ok_and(|r|r.success&&r.verified)||!rows[i].usable{ok=false;rows[i].status="Installation not verified".into();}
-        engine::send(&tx,Event::ToolState(rows.clone()));
+    let mut rows=empty();
+    for i in 0..3{
         if cancel.load(Ordering::Acquire){break}
+        rows[i]=probe(i,cancel);
+        if let Some(path)=&rows[i].path{engine::log(tx,format!("{}: {}",rows[i].name,path.display()));}
+        if rows[i].usable{
+            if let Some(path)=&rows[i].path{
+                if let Some(package)=package_updates::owner(i,path,cancel){
+                    let manager=package.manager.name();
+                    rows[i].status=match package_updates::check(&package,cancel){
+                        Update::Available=>format!("Installed via {manager} — update available"),
+                        Update::NoneReported=>format!("Installed via {manager} — no update reported"),
+                        Update::Unknown=>format!("Installed via {manager} — update status unverified"),
+                    };
+                    rows[i].package=Some(package);
+                }else{rows[i].status="Installed — update manually".into();}
+            }
+        }
+        engine::send(tx,Event::ToolState(rows.clone()));
+        let _=tx.try_send(Event::Progress(((i+1)*100) as f32/3.0,format!("Checked {} of 3 dependencies",i+1)));
     }
-    let ready=tools(&rows).is_some();
-    engine::send(&tx,Event::Finished(if ok&&ready{"Required executables verified".into()}else{"Dependency operation incomplete; review details.".into()},ok&&ready));
+    rows
 }
-#[cfg(test)]mod tests{use super::*;#[test]fn bytes(){assert_eq!(transfer("████  128 MB / 200 MB"),Some((128.*1048576.,200.*1048576.)));assert_eq!(transfer("nothing"),None);}}
+pub fn scan(tx:Sender,cancel:Arc<AtomicBool>){
+    let rows=scan_rows(&tx,&cancel);
+    let cancelled=cancel.load(Ordering::Acquire);
+    let ok=tools(&rows).is_some()&&!cancelled;
+    engine::send(&tx,Event::Finished(if cancelled{"Dependency check cancelled".into()}else if ok{"Required executables verified".into()}else{"Required dependencies need attention".into()},ok));
+}
+pub fn upgrade(tx:Sender,index:usize,expected:Package){
+    // Once a package transaction begins, never terminate it through the media
+    // cancellation mechanism. The UI defers closure until this worker returns.
+    let cancel=AtomicBool::new(false);
+    let success=(||{
+        if index>=SPECS.len(){return false}
+        let row=probe(index,&cancel);
+        let Some(path)=row.path.as_ref().filter(|_|row.usable)else{return false};
+        let Some(actual)=package_updates::owner(index,path,&cancel)else{return false};
+        if actual!=expected{
+            engine::log(&tx,"Package ownership changed; update refused.".into());return false
+        }
+        engine::send(&tx,Event::Status(format!("Updating {} with {}…",row.name,actual.manager.name())));
+        let args=package_updates::upgrade_args(&actual);
+        let result=engine::run_process(&actual.executable,&args,&cancel,None,|line|engine::log(&tx,line.to_owned()));
+        match result{
+            Ok(r)=>r.success&&r.verified,
+            Err(e)=>{engine::log(&tx,format!("Package manager failed: {e}"));false}
+        }
+    })();
+    engine::send(&tx,Event::Status("Rechecking installed executables…".into()));
+    let rows=scan_rows(&tx,&cancel);
+    let ready=tools(&rows).is_some();
+    engine::send(&tx,Event::Finished(if success&&ready{"Package-manager command completed; tools verified".into()}else{"Update not verified — review dependency details".into()},success&&ready));
+}
+#[cfg(test)]mod tests{
+    use super::*;
+    #[cfg(unix)]
+    fn fixture(path:&Path,output:&str){
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::write(path,format!("#!/bin/sh\nprintf '%s\\n' '{}'\n",output)).unwrap();
+        std::fs::set_permissions(path,std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    #[cfg(unix)]
+    #[test]fn external_discovery_tries_later_working_installations(){
+        let dir=tempfile::tempdir().unwrap();
+        let bad=dir.path().join("bad");let good=dir.path().join("good");
+        std::fs::create_dir(&bad).unwrap();std::fs::create_dir(&good).unwrap();
+        let broken=bad.join("ffmpeg");let working=good.join("ffmpeg");
+        fixture(&broken,"ffmpeg version 9.1");fixture(&working,"ffmpeg version 9.1");
+        fixture(&good.join("ffprobe"),"ffprobe version 9.1");
+        let (found,first_bad)=probe_external(1,vec![broken.clone(),working.clone()],&AtomicBool::new(false));
+        assert_eq!(found,Some((working,"9.1".into())));assert_eq!(first_bad,Some(broken));
+    }
+    #[cfg(unix)]
+    #[test]fn ffmpeg_rejects_mismatched_ffprobe(){
+        let dir=tempfile::tempdir().unwrap();let path=dir.path().join("ffmpeg");
+        fixture(&path,"ffmpeg version 9.1");fixture(&dir.path().join("ffprobe"),"ffprobe version 8.1");
+        assert!(probe_path(1,&path,&AtomicBool::new(false)).is_none());
+    }
+    #[test]fn missing_tools_are_not_ready(){
+        let rows=empty();assert!(tools(&rows).is_none());
+    }
+}

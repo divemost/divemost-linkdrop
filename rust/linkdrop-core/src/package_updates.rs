@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Optional updates of existing packages. No installation, elevation, shell or
+//! binary downloads. Uncertain package ownership always means manual updates.
+use crate::{dependencies,engine::{self,RunResult}};
+use std::{path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering},time::Duration};
+
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub enum Manager { WinGet, Homebrew }
+impl Manager { pub fn name(self)->&'static str{match self{Self::WinGet=>"WinGet",Self::Homebrew=>"Homebrew"}} }
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub struct Package {pub manager:Manager,pub executable:PathBuf,pub id:&'static str}
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub enum Update { Available, NoneReported, Unknown }
+
+fn run(path:&Path,args:&[&str],cancel:&AtomicBool)->Option<RunResult>{
+    if cancel.load(Ordering::Acquire){return None}
+    engine::run_process(path,&args.iter().map(|s|s.to_string()).collect::<Vec<_>>(),cancel,Some(Duration::from_secs(25)),|_|{}).ok()
+}
+fn within(path:&Path,root:&Path)->bool{
+    match (std::fs::canonicalize(path),std::fs::canonicalize(root)){
+        (Ok(p),Ok(r))=>p.starts_with(r),_=>false
+    }
+}
+#[cfg(unix)]
+fn brew_owner(i:usize,path:&Path,cancel:&AtomicBool)->Option<Package>{
+    let id=["yt-dlp","ffmpeg","deno"][i];
+    for brew in dependencies::candidates("brew"){
+        // Resolve the formula cellar using the *same* brew installation that
+        // will execute the upgrade, including nonstandard prefixes.
+        let Some(r)=run(&brew,&["--cellar",id],cancel).filter(|r|r.success)else{continue};
+        let Some(root)=r.captured.iter().map(PathBuf::from).find(|p|p.is_absolute()&&p.is_dir())else{continue};
+        if !within(path,&root){continue}
+        if i==1&&!path.parent().is_some_and(|p|within(&p.join("ffprobe"),&root)){continue}
+        let Some(list)=run(&brew,&["list","--versions",id],cancel).filter(|r|r.success)else{continue};
+        if !list.captured.iter().any(|s|s.split_whitespace().next()==Some(id)&&s.split_whitespace().nth(1).is_some()){continue}
+        return Some(Package{manager:Manager::Homebrew,executable:brew,id})
+    }
+    None
+}
+#[cfg(windows)]
+fn winget_owner(i:usize,path:&Path,cancel:&AtomicBool)->Option<Package>{
+    let id=["yt-dlp.yt-dlp","Gyan.FFmpeg","DenoLand.Deno"][i];
+    let actual=std::fs::canonicalize(path).ok()?;
+    let mut roots=Vec::new();
+    if let Some(p)=std::env::var_os("LOCALAPPDATA"){roots.push(PathBuf::from(p).join("Microsoft/WinGet/Packages"));}
+    if let Some(p)=std::env::var_os("ProgramFiles"){roots.push(PathBuf::from(p).join("WinGet/Packages"));}
+    // Require a path inside the expected WinGet portable package directory.
+    // A package-list match by name alone does not establish executable ownership.
+    let expected=format!("{id}_Microsoft.Winget.Source_8wekyb3d8bbwe");
+    let owned=roots.iter().any(|r|std::fs::canonicalize(r).ok().and_then(|root|{
+        let relative=actual.strip_prefix(&root).ok()?;
+        let first=relative.components().next()?.as_os_str().to_str()?;
+        if !first.eq_ignore_ascii_case(&expected){return Some(false)}
+        if i==1{
+            let probe=path.parent()?.join("ffprobe.exe");
+            return Some(within(&probe,&root.join(first)))
+        }
+        Some(true)
+    }).unwrap_or(false));
+    if !owned{return None}
+    let winget=dependencies::find("winget")?;
+    let r=run(&winget,&["list","--id",id,"--exact","--source","winget","--disable-interactivity"],cancel)?;
+    if !r.success||!r.captured.iter().any(|s|s.split_whitespace().any(|p|p.eq_ignore_ascii_case(id))){return None}
+    Some(Package{manager:Manager::WinGet,executable:winget,id})
+}
+pub fn owner(i:usize,path:&Path,cancel:&AtomicBool)->Option<Package>{
+    #[cfg(windows)] {winget_owner(i,path,cancel)}
+    #[cfg(unix)] {brew_owner(i,path,cancel)}
+    #[cfg(not(any(windows,unix)))] {let _=(i,path,cancel);None}
+}
+fn winget_available(lines:&[String],id:&str)->bool{
+    lines.iter().any(|s|{
+        let words:Vec<&str>=s.split_whitespace().collect();
+        words.iter().position(|v|v.eq_ignore_ascii_case(id)).is_some_and(|i|
+            words.len()==i+4&&words[i+3].eq_ignore_ascii_case("winget")&&
+            !words[i+1].eq_ignore_ascii_case("unknown")&&
+            !words[i+2].eq_ignore_ascii_case("unknown")&&words[i+1]!=words[i+2])
+    })
+}
+pub fn check(p:&Package,cancel:&AtomicBool)->Update{
+    let args=match p.manager{
+        Manager::WinGet=>vec!["list","--id",p.id,"--exact","--source","winget","--upgrade-available","--disable-interactivity"],
+        Manager::Homebrew=>vec!["outdated","--quiet","--formula",p.id]
+    };
+    let Some(r)=run(&p.executable,&args,cancel).filter(|r|r.success)else{return Update::Unknown};
+    match p.manager{
+        Manager::WinGet=>if winget_available(&r.captured,p.id){Update::Available}else{Update::Unknown},
+        Manager::Homebrew=>if r.captured.iter().any(|s|s.trim()==p.id){Update::Available}else if r.captured.iter().all(|s|s.trim().is_empty()){Update::NoneReported}else{Update::Unknown}
+    }
+}
+pub fn upgrade_args(p:&Package)->Vec<String>{
+    let args=match p.manager{
+        Manager::WinGet=>vec!["upgrade","--id",p.id,"--exact","--source","winget","--disable-interactivity"],
+        Manager::Homebrew=>vec!["upgrade","--formula",p.id]
+    };args.into_iter().map(str::to_owned).collect()
+}
+#[cfg(test)]
+mod tests{
+    use super::*;
+    #[test]fn exact_package_upgrade_only(){
+        let p=Package{manager:Manager::Homebrew,executable:"/opt/homebrew/bin/brew".into(),id:"yt-dlp"};
+        assert_eq!(upgrade_args(&p),vec!["upgrade","--formula","yt-dlp"]);
+        let p=Package{manager:Manager::WinGet,executable:"winget.exe".into(),id:"yt-dlp.yt-dlp"};
+        assert_eq!(upgrade_args(&p),vec!["upgrade","--id","yt-dlp.yt-dlp","--exact","--source","winget","--disable-interactivity"]);
+    }
+    #[test]fn winget_requires_exact_id_and_two_distinct_versions(){
+        let lines=|s:&str|vec![s.to_owned()];
+        assert!(winget_available(&lines("yt-dlp yt-dlp.yt-dlp 1.0 2.0 winget"),"yt-dlp.yt-dlp"));
+        assert!(!winget_available(&lines("yt-dlp yt-dlp.yt-dlp 1.0 winget"),"yt-dlp.yt-dlp"));
+        assert!(!winget_available(&lines("yt-dlp yt-dlp.yt-dlp-other 1.0 2.0 winget"),"yt-dlp.yt-dlp"));
+        assert!(!winget_available(&lines("yt-dlp yt-dlp.yt-dlp Unknown 2.0 winget"),"yt-dlp.yt-dlp"));
+    }
+}
