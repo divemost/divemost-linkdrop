@@ -104,7 +104,7 @@ mod tests{
         let p=Package{manager:Manager::Homebrew,executable:"/opt/homebrew/bin/brew".into(),id:"yt-dlp",scope:None,selected:"/opt/homebrew/bin/yt-dlp".into()};
         assert_eq!(upgrade_args(&p).unwrap(),vec!["upgrade","--formula","yt-dlp"]);
         let p=Package{manager:Manager::WinGet,executable:"winget.exe".into(),id:"yt-dlp.yt-dlp",scope:Some("user"),selected:"C:/tools/yt-dlp.exe".into()};
-        assert_eq!(upgrade_args(&p),vec!["upgrade","--id","yt-dlp.yt-dlp","--exact","--source","winget","--scope","user","--disable-interactivity"]);
+        assert_eq!(upgrade_args(&p).unwrap(),vec!["upgrade","--id","yt-dlp.yt-dlp","--exact","--source","winget","--scope","user","--disable-interactivity"]);
     }
     #[test]fn winget_requires_exact_id_and_two_distinct_versions(){
         let lines=|s:&str|vec![s.to_owned()];
