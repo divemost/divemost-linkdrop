@@ -3,8 +3,6 @@
 use crate::engine::Auth;
 use std::{io::{Read,Write},fs::{self,File},path::{Path,PathBuf}};
 use rusqlite::{Connection,OpenFlags};
-#[cfg(windows)] use crate::engine::hidden_command;
-#[cfg(windows)] use std::process::Stdio;
 pub struct Prepared {pub auth:Auth, temp:Option<tempfile::TempDir>}
 impl Prepared{
     pub fn new(auth:&Auth)->Result<Self,String>{
@@ -20,22 +18,7 @@ impl Prepared{
                 // Restrict the directory before any secret bytes are written.
                 let root=session_root()?;
                 let dir=tempfile::Builder::new().prefix("session-").tempdir_in(&root).map_err(|_|"Cannot create private session directory.")?;
-                #[cfg(unix)]{
-                    use std::os::unix::fs::PermissionsExt;
-                    std::fs::set_permissions(dir.path(),std::fs::Permissions::from_mode(0o700)).map_err(|e|e.to_string())?;
-                }
-                #[cfg(windows)]{
-                    let root=std::env::var_os("SystemRoot").ok_or("Windows system directory unavailable.")?;
-                    let system=PathBuf::from(root).join("System32");
-                    let who=hidden_command(&system.join("whoami.exe")).args(["/user","/fo","csv","/nh"]).stdin(Stdio::null()).output().map_err(|e|e.to_string())?;
-                    if !who.status.success(){return Err("Could not verify the current user SID.".into())}
-                    let text=String::from_utf8_lossy(&who.stdout);
-                    let sid=text.trim().rsplit(',').next().unwrap_or("").trim_matches('"');
-                    if !sid.starts_with("S-1-")||!sid.bytes().all(|b|b.is_ascii_digit()||b==b'S'||b==b'-'){return Err("Could not verify the current user SID.".into())}
-                    let grant=format!("*{sid}:(OI)(CI)F");
-                    let status=hidden_command(&system.join("icacls.exe")).arg(dir.path()).args(["/inheritance:r","/grant:r",&grant]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().map_err(|e|e.to_string())?;
-                    if !status.success(){return Err("Could not restrict the temporary cookie directory.".into())}
-                }
+                crate::private_dir::protect(dir.path()).map_err(|_|"Cannot verify private cookie directory permissions.")?;
                 let path=dir.path().join("cookies.txt");
                 let mut options=std::fs::OpenOptions::new();options.write(true).create_new(true);
                 #[cfg(unix)] {use std::os::unix::fs::OpenOptionsExt;options.mode(0o600);}
@@ -105,17 +88,7 @@ fn session_root()->Result<PathBuf,String>{
     let base=directories::ProjectDirs::from("net","Divemost","Linkdrop Rust").ok_or("User data directory unavailable.")?;
     let root=base.data_local_dir().join("credential-sessions");
     fs::create_dir_all(&root).map_err(|_|"Cannot create credential session directory.")?;
-    let meta=fs::symlink_metadata(&root).map_err(|_|"Cannot verify credential session directory.")?;
-    if !meta.is_dir()||meta.file_type().is_symlink(){return Err("Invalid credential session directory.".into())}
-    #[cfg(unix)]{
-        use std::os::unix::fs::{MetadataExt,PermissionsExt};
-        if meta.uid()!=unsafe{libc::geteuid()}{return Err("Credential session directory has unexpected owner.".into())}
-        fs::set_permissions(&root,fs::Permissions::from_mode(0o700)).map_err(|_|"Cannot protect credential session directory.")?;
-    }
-    #[cfg(windows)]{
-        use std::os::windows::fs::MetadataExt;
-        if meta.file_attributes()&0x400!=0{return Err("Invalid credential session directory.".into())}
-    }
+    crate::private_dir::protect(&root).map_err(|_|"Cannot verify credential session directory permissions.")?;
     Ok(root)
 }
 /// Call after acquiring the app's single-instance lock. Only remove regular
