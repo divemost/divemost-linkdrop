@@ -104,12 +104,13 @@ pub struct Batch {
     links: Vec<String>,
     completed: usize,
     succeeded: usize,
+    existing: usize,
     failed_links: Vec<String>,
 }
 
 impl Batch {
     pub fn from_input(input: &str) -> Result<Self, ParseError> {
-        Ok(Self { links: parse_batch(input)?, completed: 0, succeeded: 0, failed_links: Vec::new() })
+        Ok(Self { links: parse_batch(input)?, completed: 0, succeeded: 0, existing: 0, failed_links: Vec::new() })
     }
     pub fn current(&self) -> Option<&str> {
         self.links.get(self.completed).map(String::as_str)
@@ -117,6 +118,7 @@ impl Batch {
     pub fn total(&self) -> usize { self.links.len() }
     pub fn number(&self) -> Option<usize> { self.current().map(|_| self.completed + 1) }
     pub fn succeeded(&self) -> usize { self.succeeded }
+    pub fn existing(&self) -> usize { self.existing }
     pub fn failed(&self) -> &[String] { &self.failed_links }
     pub fn unfinished(&self) -> usize { self.total() - self.completed }
     /// Record a completed attempt. Cancellation must leave the current and remaining
@@ -127,9 +129,13 @@ impl Batch {
         self.completed += 1;
         true
     }
+    pub fn record_existing(&mut self) -> bool {
+        if self.current().is_none() { return false; }
+        self.existing += 1; self.completed += 1; true
+    }
     pub fn summary(&self) -> String {
-        format!("{} succeeded, {} failed, {} unfinished ({} total).",
-            self.succeeded(), self.failed().len(), self.unfinished(), self.total())
+        format!("{} downloaded, {} already existed, {} failed, {} unfinished ({} total).",
+            self.succeeded(), self.existing(), self.failed().len(), self.unfinished(), self.total())
     }
 }
 
@@ -179,6 +185,12 @@ mod tests {
     }
 
     #[test]
+    fn existing_items_are_not_new_downloads(){
+        let mut batch=Batch::from_input("https://example.org/a,https://example.org/b").unwrap();
+        assert!(batch.record_existing());assert_eq!(batch.existing(),1);assert_eq!(batch.succeeded(),0);
+        assert_eq!(batch.unfinished(),1);assert!(batch.record(true));assert_eq!(batch.unfinished(),0);
+    }
+    #[test]
     fn queue_failure_progress_and_cancellation_accounting() {
         let mut batch = Batch::from_input(&format!("{CANON}, https://example.org/a")).unwrap();
         assert_eq!(batch.number(), Some(1));
@@ -186,11 +198,11 @@ mod tests {
         assert!(batch.record(false));
         assert_eq!(batch.number(), Some(2));
         assert_eq!(batch.failed(), &[CANON.to_owned()]);
-        assert_eq!(batch.summary(), "0 succeeded, 1 failed, 1 unfinished (2 total).");
+        assert_eq!(batch.summary(), "0 downloaded, 0 already existed, 1 failed, 1 unfinished (2 total).");
         assert!(batch.record(true));
         assert_eq!(batch.current(), None);
         assert!(!batch.record(true));
-        assert_eq!(batch.summary(), "1 succeeded, 1 failed, 0 unfinished (2 total).");
+        assert_eq!(batch.summary(), "1 downloaded, 0 already existed, 1 failed, 0 unfinished (2 total).");
     }
 }
 
@@ -227,3 +239,5 @@ pub fn unprivileged_session()->std::io::Result<bool>{
 pub mod trust;
 
 mod private_dir;
+
+mod output;
