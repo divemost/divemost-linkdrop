@@ -257,7 +257,7 @@ impl App {
             button(text(if self.details{"⌄  Download details"}else{"›  Download details"}).size(14)).on_press(Message::ToggleDetails).style(button::text).padding([6,0])
         ].spacing(10);
         if self.details{layout=layout.push(container(scrollable(text(self.log.iter().cloned().collect::<Vec<_>>().join("\n")).size(12)).height(190)).padding(8).style(container::rounded_box));}
-        let progress=progress_bar(0.0..=100.0,self.progress).height(8);
+        let progress=progress_bar(0.0..=100.0,self.progress).girth(8);
         layout=layout.push(text(&self.status).size(15)).push(row![progress,fixed_action("Cancel",busy.then_some(Message::Cancel),false,98.),fixed_action("Download",ready.then_some(Message::Start),true,140.)].spacing(12).align_y(iced::Alignment::Center));
         if !self.detail.is_empty(){layout=layout.push(text(&self.detail).size(13).color(self.muted()));}
         layout.into()
@@ -332,7 +332,7 @@ impl App {
             text("Linkdrop reuses installed tools. Approve recognized executables before first use or after replacement. Install missing tools yourself.").size(13).color(self.muted()),
             text(instructions).size(13).color(self.muted()),rows,
             text("Dependency details").size(15),container(scrollable(text(self.dependency_log.iter().cloned().collect::<Vec<_>>().join("\n")).size(12)).height(150)).padding(8).style(container::rounded_box),
-            text(&self.dependency_status).size(15),progress_bar(0.0..=100.0,self.dependency_progress).height(8)].spacing(12);
+            text(&self.dependency_status).size(15),progress_bar(0.0..=100.0,self.dependency_progress).girth(8)].spacing(12);
         if !stats.is_empty(){page=page.push(text(stats).size(13).color(self.muted()));}
         page.push(row![fixed_action("Check again",(!self.busy()).then_some(Message::Check),true,116.),space::horizontal(),fixed_action(if self.updating(){"Updating…"}else if self.busy(){"Cancel"}else{"Back"},if self.updating(){None}else if self.busy(){Some(Message::Cancel)}else{(!first).then_some(Message::Back)},false,100.)].spacing(8)).into()
     }
