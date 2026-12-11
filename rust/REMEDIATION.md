@@ -20,8 +20,8 @@ Development freeze: do not merge this draft or publish a Rust prerelease until t
 | M-02 | Exact WinGet scope, selected executable identity by canonical path, active Homebrew keg checks | Test real portable WinGet user/machine installations and multiple Homebrew prefixes; verify package identity/ownership after update; tighten trust. |
 | M-03 | Separate non-interrupting package transaction path, five-minute long-running notice | Real package tests, safe stalled operation recovery and explicit authorization UI; no forced kill of package transactions. |
 | M-04 | Typed update availability; disable Update unless confirmed; recheck before execution | Test real output, pinned/no-update/unknown and localized WinGet scenarios. |
-| M-06 | Check required yt-dlp options, stricter version parsing | Validate Deno version and FFmpeg capabilities; test compatible/outdated versions. |
-| M-07 | Not yet implemented | Verify final output and distinguish existing, completed, failed and cancelled files. |
+| M-06 | Check required yt-dlp options, stricter version parsing, Deno minimum version, matching FFprobe and required FFmpeg encoders/muxers | Core test step passed on all four PR CI targets at head 1ec039c; verify actual installed versions and supported workflows. |
+| M-07 | Final-path reporting, directory snapshot, structural FFprobe verification, reject missing/empty/changed or non-regular output, distinguish existing/new/failed/unfinished and preserve cancellation | Core test step passed on all four PR CI targets at head 1ec039c (run 48784114957); real media downloads and existing-file integration tests remain required. Structural verification is not a full decode or proof of media identity. |
 
 ## Phase 3 — release engineering
 
@@ -38,4 +38,4 @@ Source changes are not verification. The branch remains a draft until the native
 
 ## Current advisory remediation
 
-RUSTSEC-2026-0459: upgrade rusqlite from 0.37 to 0.41.1, with explicit libsqlite3-sys minimum 0.39.1 and bundled feature. CI must confirm resolved version and a clean vulnerability result. Disable unused Iced GPU and automatic theme features, retain software rendering and application-managed theme; update rfd to 0.18.0 (native dialog backend). The goal is to remove unnecessary affected dependencies, not suppress warnings. Remaining audit findings must be individually reviewed. Cargo.lock is still a generated candidate until committed; no publication.
+RUSTSEC-2026-0459: upgrade rusqlite from 0.37 to 0.41.1, with explicit libsqlite3-sys minimum 0.39.1 and bundled feature. CI must confirm resolved version and a clean vulnerability result. Disable unused Iced GPU and automatic theme features, retain software rendering and application-managed theme; update rfd to 0.18.0 (native dialog backend). The goal is to remove unnecessary affected dependencies, not suppress warnings. Remaining audit findings must be individually reviewed. The actual workspace Cargo.lock is committed. Iced 0.14.0 uses software rendering and the native system theme API; the active normal/build graph gate excludes iced_wgpu, cryoglyph and lru on all supported targets. The full lockfile still includes optional lru 0.16.4 through cryoglyph (RUSTSEC-2026-0253); strict audit remains enabled without suppression. No publication.
