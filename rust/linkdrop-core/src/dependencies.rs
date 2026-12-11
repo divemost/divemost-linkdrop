@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Read-only discovery of user-installed executables. Never installs or updates tools.
-use crate::engine::{self,Event,Sender,Tools};
+//! Discover user-installed tools; explicitly approved upgrades use their verified package manager.
+use crate::{engine::{self,Event,Sender,Tools},package_updates::{self,Package,Update}};
 use std::{collections::HashSet,path::{Path,PathBuf},sync::{atomic::{AtomicBool,Ordering},Arc},time::Duration};
 
 #[derive(Debug,Clone)]
 pub struct ToolStatus{
     pub name:&'static str,pub id:&'static str,pub path:Option<PathBuf>,pub version:String,pub status:String,
-    pub usable:bool,
+    pub usable:bool,pub package:Option<Package>,
 }
 const SPECS:[(&str,&str,&str);3]=[("yt-dlp","yt-dlp","--version"),("FFmpeg","ffmpeg","-version"),("Deno","deno","--version")];
 fn executable(name:&str)->String{if cfg!(windows){format!("{name}.exe")}else{name.to_owned()}}
@@ -42,7 +42,7 @@ fn windows_registered_paths(name:&str,dirs:&mut Vec<PathBuf>,files:&mut Vec<Path
         }
     }
 }
-fn candidates(name:&str)->Vec<PathBuf>{
+pub(crate) fn candidates(name:&str)->Vec<PathBuf>{
     let exe=executable(name);let mut dirs=Vec::new();let mut files=Vec::new();
     if let Some(path)=std::env::var_os("PATH"){paths_from(path,&mut dirs);}
     // Per-user package-manager locations, including a freshly installed WinGet
@@ -67,6 +67,10 @@ fn candidates(name:&str)->Vec<PathBuf>{
     if let Some(p)=std::env::var_os("CARGO_HOME"){dirs.push(PathBuf::from(p).join("bin"));}
     #[cfg(unix)] dirs.extend([PathBuf::from("/usr/local/bin"),PathBuf::from("/usr/bin"),PathBuf::from("/bin")]);
     #[cfg(target_os="macos")] dirs.extend([PathBuf::from("/opt/homebrew/bin"),PathBuf::from("/opt/local/bin")]);
+    #[cfg(target_os="linux")] {
+        dirs.push(PathBuf::from("/home/linuxbrew/.linuxbrew/bin"));
+        if let Some(home)=directories::BaseDirs::new(){dirs.push(home.home_dir().join(".linuxbrew/bin"));}
+    }
     // Explicit, portable tools are also external; never overwrite them.
     if let Ok(p)=std::env::current_exe(){
         if let Some(dir)=p.parent(){dirs.push(dir.join("tools"));}
@@ -105,7 +109,7 @@ fn probe_path(i:usize,path:&Path,cancel:&AtomicBool)->Option<String>{
     }
     Some(version)
 }
-fn blank(i:usize)->ToolStatus{ToolStatus{name:SPECS[i].0,id:SPECS[i].1,path:None,version:String::new(),status:"Checking…".into(),usable:false}}
+fn blank(i:usize)->ToolStatus{ToolStatus{name:SPECS[i].0,id:SPECS[i].1,path:None,version:String::new(),status:"Checking…".into(),usable:false,package:None}}
 pub fn empty()->Vec<ToolStatus>{(0..3).map(blank).collect()}
 fn probe(i:usize,cancel:&AtomicBool)->ToolStatus{
     let mut t=blank(i);
@@ -131,18 +135,60 @@ fn probe_external(i:usize,paths:Vec<PathBuf>,cancel:&AtomicBool)->(Option<(PathB
 }
 fn fs_key(p:&Path)->PathBuf{std::fs::canonicalize(p).unwrap_or_else(|_|p.to_owned())}
 pub fn tools(rows:&[ToolStatus])->Option<Tools>{if rows.len()!=3||!rows.iter().all(|t|t.usable){return None}Some(Tools{ytdlp:rows[0].path.clone()?,ffmpeg:rows[1].path.clone()?,deno:rows[2].path.clone()?})}
-pub fn scan(tx:Sender,cancel:Arc<AtomicBool>){
+fn scan_rows(tx:&Sender,cancel:&AtomicBool)->Vec<ToolStatus>{
     let mut rows=empty();
     for i in 0..3{
         if cancel.load(Ordering::Acquire){break}
-        rows[i]=probe(i,&cancel);
-        if let Some(path)=&rows[i].path{engine::log(&tx,format!("{}: {}",rows[i].name,path.display()));}
-        engine::send(&tx,Event::ToolState(rows.clone()));
+        rows[i]=probe(i,cancel);
+        if let Some(path)=&rows[i].path{engine::log(tx,format!("{}: {}",rows[i].name,path.display()));}
+        if rows[i].usable{
+            if let Some(path)=&rows[i].path{
+                if let Some(package)=package_updates::owner(i,path,cancel){
+                    let manager=package.manager.name();
+                    rows[i].status=match package_updates::check(&package,cancel){
+                        Update::Available=>format!("Installed via {manager} — update available"),
+                        Update::NoneReported=>format!("Installed via {manager} — no update reported"),
+                        Update::Unknown=>format!("Installed via {manager} — update status unverified"),
+                    };
+                    rows[i].package=Some(package);
+                }else{rows[i].status="Installed — update manually".into();}
+            }
+        }
+        engine::send(tx,Event::ToolState(rows.clone()));
         let _=tx.try_send(Event::Progress(((i+1)*100) as f32/3.0,format!("Checked {} of 3 dependencies",i+1)));
     }
+    rows
+}
+pub fn scan(tx:Sender,cancel:Arc<AtomicBool>){
+    let rows=scan_rows(&tx,&cancel);
     let cancelled=cancel.load(Ordering::Acquire);
     let ok=tools(&rows).is_some()&&!cancelled;
     engine::send(&tx,Event::Finished(if cancelled{"Dependency check cancelled".into()}else if ok{"Required executables verified".into()}else{"Required dependencies need attention".into()},ok));
+}
+pub fn upgrade(tx:Sender,index:usize,expected:Package){
+    // Once a package transaction begins, never terminate it through the media
+    // cancellation mechanism. The UI defers closure until this worker returns.
+    let cancel=AtomicBool::new(false);
+    let success=(||{
+        if index>=SPECS.len(){return false}
+        let row=probe(index,&cancel);
+        let Some(path)=row.path.as_ref().filter(|_|row.usable)else{return false};
+        let Some(actual)=package_updates::owner(index,path,&cancel)else{return false};
+        if actual!=expected{
+            engine::log(&tx,"Package ownership changed; update refused.".into());return false
+        }
+        engine::send(&tx,Event::Status(format!("Updating {} with {}…",row.name,actual.manager.name())));
+        let args=package_updates::upgrade_args(&actual);
+        let result=engine::run_process(&actual.executable,&args,&cancel,None,|line|engine::log(&tx,line.to_owned()));
+        match result{
+            Ok(r)=>r.success&&r.verified,
+            Err(e)=>{engine::log(&tx,format!("Package manager failed: {e}"));false}
+        }
+    })();
+    engine::send(&tx,Event::Status("Rechecking installed executables…".into()));
+    let rows=scan_rows(&tx,&cancel);
+    let ready=tools(&rows).is_some();
+    engine::send(&tx,Event::Finished(if success&&ready{"Package-manager command completed; tools verified".into()}else{"Update not verified — review dependency details".into()},success&&ready));
 }
 #[cfg(test)]mod tests{
     use super::*;
