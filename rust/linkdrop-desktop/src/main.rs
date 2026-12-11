@@ -290,10 +290,11 @@ impl App {
                 _=>continue,
             };
             let status_color=if t.usable{rgb(if self.dark(){0x60d8c5}else{0x00645b})}else{self.muted()};
-            let info=column![
+            let mut info=column![
                 row![text(t.name).size(16),text(&t.version).size(12).color(self.muted())].spacing(8).align_y(iced::Alignment::Center),
                 text(&t.status).size(13).color(status_color)
             ].spacing(3).width(Length::Fill);
+            if let Some(path)=&t.path{info=info.push(text(path.display().to_string()).size(11).color(self.muted()));}
             let mut controls=row![];
             if t.package.is_some(){
                 controls=controls.push(fixed_action("Update",(!self.busy()&&t.update==linkdrop_core::package_updates::Update::Available).then_some(Message::UpgradeDependency(index)),false,90.));
