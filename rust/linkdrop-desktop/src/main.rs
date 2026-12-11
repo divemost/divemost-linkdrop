@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![cfg_attr(all(windows,not(debug_assertions)),windows_subsystem="windows")]
 mod settings;
+#[cfg(target_os = "linux")]
+mod linux_theme;
 use iced::{alignment::Horizontal,clipboard,theme,window,Color,Element,Length,Size,Subscription,Task,Theme};
 use iced::widget::{button,checkbox,column,container,space,image,pick_list,progress_bar,row,scrollable,text,text_input,Column};
 use linkdrop_core::{Batch,engine::{self,AudioCodec,Auth,Content,Event,Format,Media,Purpose,Request,VideoCodec},dependencies::{self,ToolStatus}};
@@ -412,7 +414,14 @@ enum Kind { Scan, Media, Update }
 struct Worker { kind:Kind, rx:mpsc::Receiver<Event>, cancel:Arc<AtomicBool>, started:Instant }
 #[derive(Clone,Debug)]
 enum Message {
-    Tick, SystemTheme(theme::Mode), CloseRequested(window::Id), Links(String), Paste, Pasted(Option<String>), Content(String), Format(String), Quality(String),
+    Tick,
+    #[cfg(not(target_os = "linux"))]
+    SystemTheme(theme::Mode),
+    #[cfg(target_os = "linux")]
+    PollSystemTheme,
+    #[cfg(target_os = "linux")]
+    LinuxSystemTheme(Option<bool>),
+    CloseRequested(window::Id), Links(String), Paste, Pasted(Option<String>), Content(String), Format(String), Quality(String),
     Folder(String), Browse, PickFolder(Option<PathBuf>), Start, Cancel, ToggleDetails,
     ShowSettings, Tab(usize), Theme(String), SignIn(String), Credential(String), BrowseCredential, PickCredential(Option<PathBuf>),
     Client(String), Alternative(bool), Diagnostics(bool), VideoCodec(String), AudioCodec(String),
@@ -425,6 +434,8 @@ struct App {
     status:String, detail:String, progress:f32, dependency_log:VecDeque<String>, dependency_status:String,
     dependency_detail:String, dependency_progress:f32, close_after:Option<window::Id>, system_dark:bool,
     logo:image::Handle, manager_approval:Option<linkdrop_core::trust::Identity>,
+    #[cfg(target_os = "linux")]
+    theme_query_pending:bool,
 }
 fn rgb(h:u32)->Color {Color::from_rgb8((h>>16) as u8,(h>>8) as u8,h as u8)}
 fn options(v:&[&str])->Vec<String>{v.iter().map(|s|s.to_string()).collect()}
@@ -452,7 +463,10 @@ impl App {
         let mut a=Self{_lock:lock,folder:settings.folder.clone(),draft:settings.clone(),settings,page:if first{Page::Dependencies}else{Page::Main},tab:0,
             links:String::new(),content:CONTENT[0].into(),format:VIDEO[0].into(),quality:RESOLUTION[0].into(),rows:dependencies::empty(),worker:None,details:false,
             log:VecDeque::new(),status:"Checking required tools…".into(),detail:String::new(),progress:0.,dependency_log:VecDeque::new(),dependency_status:"Checking dependencies…".into(),dependency_detail:String::new(),dependency_progress:0.,close_after:None,
-            manager_approval:None,system_dark:false,logo:image::Handle::from_bytes(include_bytes!("../../../Linkdrop.png").as_slice())};
+            manager_approval:None,system_dark:false,
+            #[cfg(target_os = "linux")]
+            theme_query_pending:false,
+            logo:image::Handle::from_bytes(include_bytes!("../../../Linkdrop.png").as_slice())};
         a.scan();a
     }
     fn dark(&self)->bool{match self.settings.theme.as_str(){"Light"=>false,"Dark"=>true,_=>self.system_dark}}
@@ -462,7 +476,26 @@ impl App {
         Theme::custom("Linkdrop",theme::Palette{background:rgb(if dark{0x161c1e}else{0xf6f9f8}),text:rgb(if dark{0xebf2f1}else{0x19292b}),primary:rgb(if dark{0x60d8c5}else{0x00645b}),success:rgb(if dark{0x60d8c5}else{0x00645b}),warning:rgb(if dark{0xe5bc72}else{0x805800}),danger:rgb(if dark{0xff9f9f}else{0xb42318})})
     }
     fn subscription(&self)->Subscription<Message>{
-        Subscription::batch([iced::time::every(Duration::from_millis(if self.worker.is_some(){80}else{500})).map(|_|Message::Tick),window::close_requests().map(Message::CloseRequested),iced::system::theme_changes().map(Message::SystemTheme)])
+        let mut subscriptions=vec![iced::time::every(Duration::from_millis(if self.worker.is_some(){80}else{500})).map(|_|Message::Tick),window::close_requests().map(Message::CloseRequested)];
+        #[cfg(not(target_os = "linux"))]
+        subscriptions.push(iced::system::theme_changes().map(Message::SystemTheme));
+        #[cfg(target_os = "linux")]
+        if self.settings.theme=="System"{
+            subscriptions.push(iced::time::every(Duration::from_secs(5)).map(|_|Message::PollSystemTheme));
+        }
+        Subscription::batch(subscriptions)
+    }
+    fn initial_theme(&mut self)->Task<Message>{
+        #[cfg(not(target_os = "linux"))]
+        {iced::system::theme().map(Message::SystemTheme)}
+        #[cfg(target_os = "linux")]
+        {self.poll_linux_theme()}
+    }
+    #[cfg(target_os = "linux")]
+    fn poll_linux_theme(&mut self)->Task<Message>{
+        if self.settings.theme!="System"||self.theme_query_pending{return Task::none()}
+        self.theme_query_pending=true;
+        Task::perform(linux_theme::query(),Message::LinuxSystemTheme)
     }
     fn busy(&self)->bool{self.worker.is_some()}
     fn updating(&self)->bool{self.worker.as_ref().is_some_and(|w|w.kind==Kind::Update)}
@@ -588,7 +621,15 @@ impl App {
     fn update(&mut self,m:Message)->Task<Message>{
         match m{
             Message::Tick=>return self.tick(),
+            #[cfg(not(target_os = "linux"))]
             Message::SystemTheme(mode)=>self.system_dark=matches!(mode,theme::Mode::Dark),
+            #[cfg(target_os = "linux")]
+            Message::PollSystemTheme=>return self.poll_linux_theme(),
+            #[cfg(target_os = "linux")]
+            Message::LinuxSystemTheme(value)=>{
+                self.theme_query_pending=false;
+                if let Some(dark)=value{self.system_dark=dark;}
+            },
             Message::CloseRequested(id)=>{if self.busy(){self.close_after=Some(id);if self.updating(){self.dependency_detail="Linkdrop will close after the package manager finishes.".into();}else{self.cancel()}}else{return window::close(id)}},
             Message::Links(s)=>self.links=s,Message::Paste=>return clipboard::read().map(Message::Pasted),
             Message::Pasted(s)=>{if let Some(s)=s{self.links=s.trim().replace("\r\n",",").replace(['\r','\n'],",");}},
@@ -756,7 +797,11 @@ fn main()->iced::Result {
         let _=rfd::MessageDialog::new().set_title("Linkdrop").set_description("Settings could not be read and no valid backup is available. The original files have been preserved. Repair or move the settings files before restarting.").show();return Ok(())
     }};
     let lock=Arc::new(lock);
-    iced::application(move||(App::new(lock.clone(),settings.clone()),iced::system::theme().map(Message::SystemTheme)),App::update,App::view)
+    iced::application(move||{
+        let mut app=App::new(lock.clone(),settings.clone());
+        let task=app.initial_theme();
+        (app,task)
+    },App::update,App::view)
         .title(concat!("Linkdrop ", env!("CARGO_PKG_VERSION")))
         .theme(App::theme).subscription(App::subscription)
         .window(window::Settings{size:Size::new(840.,540.),min_size:Some(Size::new(700.,480.)),exit_on_close_request:false,..Default::default()})

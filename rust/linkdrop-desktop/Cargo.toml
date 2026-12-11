@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 linkdrop-core = { path = "../linkdrop-core" }
-iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia", "fira-sans", "tokio", "image-without-codecs", "x11", "wayland", "linux-theme-detection"] }
+iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia", "fira-sans", "tokio", "image-without-codecs", "x11", "wayland"] }
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -20,6 +20,11 @@ fs2 = "0.4"
 tempfile = "3.15"
 rfd = "=0.18.0"
 open = "5"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Read-only XDG Settings portal access; no retired zbus 5 theme stack.
+zbus = { version = "=6.6.0", default-features = false, features = ["tokio"] }
+tokio = { version = "1", features = ["time"] }
 
 [build-dependencies]
 winresource = "0.1"
