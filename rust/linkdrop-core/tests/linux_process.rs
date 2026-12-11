@@ -6,6 +6,12 @@ use std::{path::Path, sync::atomic::{AtomicBool, Ordering}, time::{Duration, Ins
 fn shell(script: &str) -> Vec<String> { vec!["-c".into(), script.into()] }
 
 #[test]
+fn normal_exit_is_verified_after_group_cleanup(){
+    let result=run_process(Path::new("/bin/sh"),&shell("printf 'ready\\n'"),&AtomicBool::new(false),Some(Duration::from_secs(5)), |_| {}).unwrap();
+    assert!(result.verified&&result.success&&!result.cancelled,"Normal child exit failed: {result:?}");
+    assert!(result.captured.iter().any(|s|s=="ready"));
+}
+#[test]
 fn real_process_drains_both_pipes_and_preserves_failure() {
     let result = run_process(Path::new("/bin/sh"),
         &shell("printf 'standard output\\n'; printf 'standard error\\n' >&2; exit 7"),
