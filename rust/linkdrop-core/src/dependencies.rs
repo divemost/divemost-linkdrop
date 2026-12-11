@@ -10,6 +10,11 @@ pub struct ToolStatus{
 }
 const SPECS:[(&str,&str,&str);3]=[("yt-dlp","yt-dlp","--version"),("FFmpeg","ffmpeg","-version"),("Deno","deno","--version")];
 fn executable(name:&str)->String{if cfg!(windows){format!("{name}.exe")}else{name.to_owned()}}
+/// FFprobe must come from the same directory as the selected FFmpeg.
+pub(crate) fn sibling_ffprobe(ffmpeg: &Path) -> Option<PathBuf> {
+    Some(ffmpeg.parent()?.join(executable("ffprobe")))
+}
+
 fn is_executable(p:&Path)->bool{
     if !p.is_file(){return false}
     #[cfg(unix)] {use std::os::unix::fs::PermissionsExt;return p.metadata().is_ok_and(|m|m.permissions().mode()&0o111!=0)}
@@ -88,7 +93,7 @@ fn identities(i:usize,path:&Path)->Option<Vec<Identity>>{
     if !is_executable(path){return None}
     let mut ids=vec![trust::snapshot(path).ok()?];
     if i==1{
-        let probe=path.parent()?.join(executable("ffprobe"));
+        let probe = sibling_ffprobe(path)?;
         if !is_executable(&probe){return None}
         ids.push(trust::snapshot(&probe).ok()?);
     }
@@ -141,7 +146,7 @@ fn probe_path(i:usize,path:&Path,cancel:&AtomicBool,require_approval:bool)->Opti
     if i==1{
         // yt-dlp uses --ffmpeg-location pointing at this directory. Do not mix
         // FFmpeg with an unrelated FFprobe installation elsewhere on PATH.
-        let p=path.parent()?.join(executable("ffprobe"));
+        let p = sibling_ffprobe(path)?;
         if !is_executable(&p){return None}
         let result=run(&p,&["-version".into()])?;
         if !result.success{return None}
@@ -154,15 +159,17 @@ fn probe_path(i:usize,path:&Path,cancel:&AtomicBool,require_approval:bool)->Opti
     Some(version)
 }
 fn blank(i:usize)->ToolStatus{ToolStatus{name:SPECS[i].0,id:SPECS[i].1,path:None,version:String::new(),status:"Checking…".into(),usable:false,package:None,update:Update::Unknown,approval:Vec::new()}}
-pub fn empty()->Vec<ToolStatus>{(0..3).map(blank).collect()}
+pub fn empty() -> Vec<ToolStatus> {
+    (0..SPECS.len()).map(blank).collect()
+}
 fn probe(i:usize,cancel:&AtomicBool)->ToolStatus{
     let mut t=blank(i);
-    let mut seen=HashSet::new();let mut broken=None;let mut pending=None;
+    let mut broken = None;
+    let mut pending = None;
     // Prefer already approved working candidates; never execute unapproved
     // binaries merely to check a version or detect a package manager.
     for p in candidates(t.id){
         if cancel.load(Ordering::Acquire){break}
-        if !seen.insert(p.clone()){continue}
         let Some(ids)=identities(i,&p)else{if broken.is_none(){broken=Some(p);}continue};
         if !ids.iter().all(trust::is_approved){
             if pending.is_none(){pending=Some((p,ids));}
@@ -189,7 +196,19 @@ fn probe_external(i:usize,paths:Vec<PathBuf>,cancel:&AtomicBool)->(Option<(PathB
     }
     (None,broken)
 }
-pub fn tools(rows:&[ToolStatus])->Option<Tools>{if rows.len()!=3||!rows.iter().all(|t|t.usable){return None}Some(Tools{ytdlp:rows[0].path.clone()?,ffmpeg:rows[1].path.clone()?,deno:rows[2].path.clone()?})}
+pub fn tools(rows: &[ToolStatus]) -> Option<Tools> {
+    let [ytdlp, ffmpeg, deno] = rows else {
+        return None;
+    };
+    if !rows.iter().all(|tool| tool.usable) {
+        return None;
+    }
+    Some(Tools {
+        ytdlp: ytdlp.path.clone()?,
+        ffmpeg: ffmpeg.path.clone()?,
+        deno: deno.path.clone()?,
+    })
+}
 // A post-update check must inspect the original discovery path, not silently
 // fall back to another approved executable on PATH.
 fn probe_selected(i:usize,path:&Path,cancel:&AtomicBool)->ToolStatus{
@@ -208,7 +227,7 @@ fn probe_selected(i:usize,path:&Path,cancel:&AtomicBool)->ToolStatus{
 }
 fn scan_rows(tx:&Sender,cancel:&AtomicBool,selected:Option<(usize,&Path)>)->Vec<ToolStatus>{
     let mut rows=empty();
-    for i in 0..3{
+    for i in 0..SPECS.len(){
         if cancel.load(Ordering::Acquire){break}
         rows[i]=match selected{
             Some((index,path)) if i==index=>probe_selected(i,path,cancel),
@@ -230,7 +249,12 @@ fn scan_rows(tx:&Sender,cancel:&AtomicBool,selected:Option<(usize,&Path)>)->Vec<
             }
         }
         engine::send(tx,Event::ToolState(rows.clone()));
-        let _=tx.try_send(Event::Progress(((i+1)*100) as f32/3.0,format!("Checked {} of 3 dependencies",i+1)));
+        let checked = i + 1;
+        let total = SPECS.len();
+        let _ = tx.try_send(Event::Progress(
+            checked as f32 * 100.0 / total as f32,
+            format!("Checked {checked} of {total} dependencies"),
+        ));
     }
     rows
 }
@@ -408,6 +432,33 @@ pub fn upgrade(tx:Sender,index:usize,expected:Package){
         assert!(!row.usable);
         assert!(row.approval.is_empty());
     }
+    #[test]
+    fn ffprobe_is_resolved_next_to_ffmpeg() {
+        let directory = tempfile::tempdir().unwrap();
+        let ffmpeg = directory.path().join(executable("ffmpeg"));
+        assert_eq!(
+            sibling_ffprobe(&ffmpeg),
+            Some(directory.path().join(executable("ffprobe")))
+        );
+        assert_eq!(sibling_ffprobe(Path::new("")), None);
+    }
+
+    #[test]
+    fn ready_tools_require_all_three_paths() {
+        let mut rows = empty();
+        for row in &mut rows {
+            row.usable = true;
+            row.path = Some(PathBuf::from(row.id));
+        }
+        let resolved = tools(&rows).unwrap();
+        assert_eq!(resolved.ytdlp, PathBuf::from("yt-dlp"));
+        assert_eq!(resolved.ffmpeg, PathBuf::from("ffmpeg"));
+        assert_eq!(resolved.deno, PathBuf::from("deno"));
+        assert!(tools(&rows[..2]).is_none());
+        rows[1].path = None;
+        assert!(tools(&rows).is_none());
+    }
+
     #[test]fn missing_tools_are_not_ready(){
         let rows=empty();assert!(tools(&rows).is_none());
     }

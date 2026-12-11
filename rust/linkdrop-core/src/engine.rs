@@ -305,7 +305,8 @@ pub fn run_batch(mut r:Request,tx:Sender,cancel:Arc<AtomicBool>){
                 let client=&clients[index];
                 // Check the exact approved identities again before every
                 // attempt, before opening any browser credentials.
-                let ffprobe=r.tools.ffmpeg.parent().ok_or("Invalid FFmpeg directory.")?.join(if cfg!(windows){"ffprobe.exe"}else{"ffprobe"});
+                let ffprobe = crate::dependencies::sibling_ffprobe(&r.tools.ffmpeg)
+                    .ok_or("Invalid FFmpeg directory.")?;
                 for path in [&r.tools.ytdlp,&r.tools.ffmpeg,&ffprobe,&r.tools.deno]{
                     crate::trust::require(path).map_err(|_|"Dependency changed or is not approved. Recheck Manage dependencies.")?;
                 }
