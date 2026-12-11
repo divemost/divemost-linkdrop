@@ -17,6 +17,12 @@ pub fn snapshot(path:&Path)->io::Result<Identity>{
     let mut hash=Sha256::new();let mut buf=[0u8;65536];let mut bytes=0u64;
     loop{let n=file.read(&mut buf)?;if n==0{break}bytes+=n as u64;if bytes>MAX_BINARY{return Err(reject())}hash.update(&buf[..n]);}
     let after=file.metadata()?;
+    let named=fs::metadata(&resolved)?;
+    #[cfg(unix)]{
+        use std::os::unix::fs::MetadataExt;
+        if named.dev()!=after.dev()||named.ino()!=after.ino(){return Err(reject())}
+    }
+    if named.len()!=after.len()||named.modified()?!=after.modified()?{return Err(reject())}
     if bytes!=before.len()||before.len()!=after.len()||before.modified()?!=after.modified()?||fs::canonicalize(path)?!=resolved{return Err(reject())}
     Ok(Identity{path:path.to_owned(),resolved,sha256:format!("{:x}",hash.finalize())})
 }
