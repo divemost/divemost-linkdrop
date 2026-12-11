@@ -20,9 +20,9 @@ const VC:&[&str]=&["Automatic","H.264 / AVC (widely compatible)","VP9","AV1"];
 const AC:&[&str]=&["Automatic","AAC","Opus"];
 const RELEASES:&str="https://github.com/divemost/divemost-linkdrop/releases";
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Page { Main, Settings, Dependencies, Notice }
+enum Page { Main, Settings, Dependencies }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Kind { Scan, Install, Media }
+enum Kind { Scan, Media }
 struct Worker { kind:Kind, rx:mpsc::Receiver<Event>, cancel:Arc<AtomicBool>, started:Instant }
 #[derive(Clone,Debug)]
 enum Message {
@@ -30,14 +30,14 @@ enum Message {
     Folder(String), Browse, PickFolder(Option<PathBuf>), Start, Cancel, ToggleDetails,
     ShowSettings, Tab(usize), Theme(String), SignIn(String), Credential(String), BrowseCredential, PickCredential(Option<PathBuf>),
     Client(String), Alternative(bool), Diagnostics(bool), VideoCodec(String), AudioCodec(String),
-    Save, Back, Inspect, Test, Dependencies, Check, Install, ReleasePage, Later, ReviewUpdates,
+    Save, Back, Inspect, Test, Dependencies, Check, ReleasePage, DependencyLink(&'static str),
 }
 struct App {
     _lock:std::fs::File, settings:Settings, draft:Settings, page:Page, tab:usize,
     links:String, content:String, format:String, quality:String, folder:String,
     rows:Vec<ToolStatus>, worker:Option<Worker>, details:bool, log:VecDeque<String>,
     status:String, detail:String, progress:f32, dependency_log:VecDeque<String>, dependency_status:String,
-    dependency_detail:String, dependency_progress:f32, notified:String, close_after:Option<window::Id>, system_dark:bool,
+    dependency_detail:String, dependency_progress:f32, close_after:Option<window::Id>, system_dark:bool,
     logo:image::Handle,
 }
 fn rgb(h:u32)->Color {Color::from_rgb8((h>>16) as u8,(h>>8) as u8,h as u8)}
@@ -66,7 +66,7 @@ impl App {
         let first=!settings.setup_complete;
         let mut a=Self{_lock:lock,folder:settings.folder.clone(),draft:settings.clone(),settings,page:if first{Page::Dependencies}else{Page::Main},tab:0,
             links:String::new(),content:CONTENT[0].into(),format:VIDEO[0].into(),quality:RESOLUTION[0].into(),rows:dependencies::empty(),worker:None,details:false,
-            log:VecDeque::new(),status:"Checking required tools…".into(),detail:String::new(),progress:0.,dependency_log:VecDeque::new(),dependency_status:"Checking dependencies…".into(),dependency_detail:String::new(),dependency_progress:0.,notified:String::new(),close_after:None,
+            log:VecDeque::new(),status:"Checking required tools…".into(),detail:String::new(),progress:0.,dependency_log:VecDeque::new(),dependency_status:"Checking dependencies…".into(),dependency_detail:String::new(),dependency_progress:0.,close_after:None,
             system_dark:matches!(dark_light::detect(),dark_light::Mode::Dark),logo:image::Handle::from_bytes(include_bytes!("../../../Linkdrop.png").as_slice())};
         a.scan();a
     }
@@ -92,13 +92,8 @@ impl App {
     }
     fn scan(&mut self){
         if self.busy(){return}
-        self.dependency_status="Checking dependencies…".into();self.dependency_progress=0.;self.dependency_detail.clear();
+        self.dependency_status="Checking dependencies…".into();self.dependency_progress=0.;self.dependency_detail.clear();self.dependency_log.clear();self.rows=dependencies::empty();
         self.launch(Kind::Scan,dependencies::scan);
-    }
-    fn install(&mut self){
-        if self.busy(){return}
-        self.dependency_log.clear();self.dependency_progress=0.;self.dependency_detail.clear();
-        let rows=self.rows.clone();self.launch(Kind::Install,move|tx,cancel|dependencies::install(tx,cancel,rows));
     }
     fn auth(&self)->Option<Auth>{
         if self.settings.credential_path.is_empty(){return None}
@@ -148,8 +143,7 @@ impl App {
         }
         self.status=if ready{"Ready to download"}else{"Required dependencies need attention"}.into();
         if !ready{self.detail="Open Settings > General > Manage dependencies.".into();}
-        let key=self.rows.iter().filter(|t|t.update).map(|t|format!("{}:{}",t.id,t.update_key.as_deref().unwrap_or(&t.version))).collect::<Vec<_>>().join("|");
-        if !key.is_empty()&&key!=self.notified&&self.page==Page::Main&&self.settings.setup_complete{self.page=Page::Notice;self.notified=key;}
+
     }
     fn tick(&mut self)->Task<Message>{
         let mut events=Vec::new();let mut disconnected=false;let mut kind=None;
@@ -169,10 +163,6 @@ impl App {
         }
         if disconnected&&self.worker.is_some(){self.worker=None;if let Some(k)=kind{self.finish(k,"Worker exited without a verified result.".into(),false)}}
         if self.worker.is_none(){if let Some(id)=self.close_after.take(){return window::close(id)}}
-        if self.worker.is_none()&&self.page==Page::Main {
-            let key=self.rows.iter().filter(|t|t.update).map(|t|format!("{}:{}",t.id,t.update_key.as_deref().unwrap_or(&t.version))).collect::<Vec<_>>().join("|");
-            if !key.is_empty()&&key!=self.notified{self.notified=key;self.page=Page::Notice;}
-        }
         Task::none()
     }
     fn update(&mut self,m:Message)->Task<Message>{
@@ -198,14 +188,15 @@ impl App {
             Message::Save=>{if self.save_draft(){self.page=Page::Main;}},
             Message::Back=>{if self.page==Page::Dependencies{if self.settings.setup_complete&&!self.busy(){self.page=Page::Settings;}}else{self.page=Page::Main;self.detail.clear();}},
             Message::Inspect=>{if self.save_draft(){self.start(Purpose::Inspect);}},Message::Test=>{if self.save_draft(){self.start(Purpose::TestSignIn);}},
-            Message::Dependencies|Message::ReviewUpdates=>{self.page=Page::Dependencies;self.scan()},
-            Message::Check=>self.scan(),Message::Install=>self.install(),Message::Later=>self.page=Page::Main,
+            Message::Dependencies=>{self.page=Page::Dependencies;self.scan()},
+            Message::Check=>self.scan(),
+            Message::DependencyLink(url)=>{if let Err(e)=open::that(url){self.dependency_detail=format!("Could not open GitHub: {e}");}},
             Message::ReleasePage=>{if let Err(e)=open::that(RELEASES){self.detail=format!("Could not open GitHub: {e}");}}
         }
         Task::none()
     }
     fn view(&self)->Element<'_,Message>{
-        let body=match self.page{Page::Main=>self.main_page(),Page::Settings=>self.settings_page(),Page::Dependencies=>self.dependency_page(),Page::Notice=>self.notice_page()};
+        let body=match self.page{Page::Main=>self.main_page(),Page::Settings=>self.settings_page(),Page::Dependencies=>self.dependency_page()};
         // Same centered width cap and compact form as the Windows reference.
         container(scrollable(container(body).padding([22,26]).width(Length::Fill).max_width(880)).width(Length::Fill)).width(Length::Fill).height(Length::Fill).align_x(Horizontal::Center).into()
     }
@@ -243,7 +234,7 @@ impl App {
         let muted=self.muted();let mut content=Column::new().spacing(10);
         match self.tab{
             0=>{
-                let dep_status=if self.busy(){"Checking dependencies…".into()}else if !self.ready(){"Required dependencies need attention".into()}else{let n=self.rows.iter().filter(|t|t.update).count();if n>0{format!("{n} update(s) available")}else{"Required executables verified".into()}};
+                let dep_status=if self.busy(){"Checking dependencies…".into()}else if !self.ready(){"Required dependencies need attention".into()}else{"Required executables verified".into()};
                 content=content.push(setting_row("Appearance","Choose the colour theme.",selector(THEME,&self.draft.theme,Message::Theme),muted));
                 content=content.push(setting_row("Dependencies",&dep_status,action("Manage dependencies…",(!self.busy()).then_some(Message::Dependencies),false),muted));
                 content=content.push(setting_row("Linkdrop updates",&format!("{VERSION} — Rust {} preview",if cfg!(windows){"Windows"}else if cfg!(target_os="linux"){"Linux"}else{"macOS"}),action("View GitHub releases…",Some(Message::ReleasePage),false),muted));
@@ -277,23 +268,30 @@ impl App {
     fn dependency_page(&self)->Element<'_,Message>{
         let mut rows=Column::new().spacing(12);
         for t in &self.rows{
-            rows=rows.push(column![row![text(t.name).size(16),text(&t.version).size(12).color(self.muted())].spacing(8).align_y(iced::Alignment::Center),text(&t.status).size(13).color(if t.status=="Up to date"{rgb(if self.dark(){0x60d8c5}else{0x00645b})}else{self.muted()})].spacing(3));
+            let url=match t.id{
+                "yt-dlp"=>"https://github.com/yt-dlp/yt-dlp",
+                "ffmpeg"=>"https://github.com/FFmpeg/FFmpeg",
+                "deno"=>"https://github.com/denoland/deno",
+                _=>continue,
+            };
+            let status_color=if t.usable{rgb(if self.dark(){0x60d8c5}else{0x00645b})}else{self.muted()};
+            let info=column![
+                row![text(t.name).size(16),text(&t.version).size(12).color(self.muted())].spacing(8).align_y(iced::Alignment::Center),
+                text(&t.status).size(13).color(status_color)
+            ].spacing(3).width(Length::Fill);
+            rows=rows.push(row![info,fixed_action("GitHub ↗",Some(Message::DependencyLink(url)),false,110.)].spacing(16).align_y(iced::Alignment::Center));
         }
-        let elapsed=self.worker.as_ref().filter(|w|w.kind!=Kind::Media).map(|w|w.started.elapsed().as_secs());
+        let elapsed=self.worker.as_ref().map(|w|w.started.elapsed().as_secs());
         let stats=match elapsed{Some(v)=>format!("{}{}Elapsed {:02}:{:02}",self.dependency_detail,if self.dependency_detail.is_empty(){""}else{" · "},v/60,v%60),None=>self.dependency_detail.clone()};
-        let needs=self.rows.iter().any(dependencies::can_install);
         let first=!self.settings.setup_complete;
-        let mut page=column![text(if first{"Dependency setup"}else{"Manage dependencies"}).size(25),text("Existing yt-dlp, FFmpeg and Deno installations are reused. Only missing tools are installed for your user account; externally managed tools are never modified.").size(13).color(self.muted()),rows,
+        let instructions=if cfg!(windows){"Install or update the required tools with WinGet or another trusted source, then check again."}else if cfg!(target_os="macos"){"Use Homebrew or install the tools manually, then check again."}else{"Use your distribution’s packages or the official downloads, then check again."};
+        let mut page=column![text(if first{"Dependency setup"}else{"Manage dependencies"}).size(25),
+            text("Linkdrop reuses existing installations. You are responsible for installing and updating yt-dlp, FFmpeg (including FFprobe) and Deno.").size(13).color(self.muted()),
+            text(instructions).size(13).color(self.muted()),rows,
             text("Dependency details").size(15),container(scrollable(text(self.dependency_log.iter().cloned().collect::<Vec<_>>().join("\n")).size(12)).height(150)).padding(8).style(container::rounded_box),
             text(&self.dependency_status).size(15),progress_bar(0.0..=100.0,self.dependency_progress).height(8)].spacing(12);
         if !stats.is_empty(){page=page.push(text(stats).size(13).color(self.muted()));}
-        let mut actions=row![fixed_action("Check again",(!self.busy()).then_some(Message::Check),false,116.),horizontal_space(),fixed_action(if self.busy(){"Cancel"}else{"Back"},if self.busy(){Some(Message::Cancel)}else{(!first).then_some(Message::Back)},false,100.)].spacing(8);
-        actions=actions.push(fixed_action(if first{"Install missing tools"}else{"Install / update managed"},(!self.busy()&&needs).then_some(Message::Install),true,210.));
-        page.push(actions).into()
-    }
-    fn notice_page(&self)->Element<'_,Message>{
-        let n=self.rows.iter().filter(|t|t.update).count();
-        column![text("Dependency updates available").size(24),text(format!("{n} confirmed update(s). Review and install updates to Linkdrop-managed tools when convenient.")),row![horizontal_space(),fixed_action("Later",Some(Message::Later),false,100.),fixed_action("Review updates",Some(Message::ReviewUpdates),true,160.)].spacing(10)].spacing(20).into()
+        page.push(row![fixed_action("Check again",(!self.busy()).then_some(Message::Check),true,116.),horizontal_space(),fixed_action(if self.busy(){"Cancel"}else{"Back"},if self.busy(){Some(Message::Cancel)}else{(!first).then_some(Message::Back)},false,100.)].spacing(8)).into()
     }
 }
 fn main()->iced::Result {
