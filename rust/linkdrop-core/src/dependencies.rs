@@ -234,7 +234,44 @@ fn scan_rows(tx:&Sender,cancel:&AtomicBool,selected:Option<(usize,&Path)>)->Vec<
     }
     rows
 }
+// A crash or unverified installer exit must never silently permit another
+// package operation. Keep a private, persistent marker before launching.
+fn transaction_marker()->std::io::Result<PathBuf>{
+    let d=directories::ProjectDirs::from("net","Divemost","Linkdrop Rust")
+        .ok_or_else(||std::io::Error::other("Application data unavailable"))?
+        .data_local_dir().join("package-transaction");
+    std::fs::create_dir_all(&d)?;
+    crate::private_dir::protect(&d)?;
+    Ok(d.join("pending"))
+}
+fn marker_pending(path:&Path)->std::io::Result<bool>{
+    match std::fs::symlink_metadata(path){
+        Ok(_)=>Ok(true),
+        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),
+        Err(e)=>Err(e),
+    }
+}
+fn begin_marker(path:&Path)->std::io::Result<()>{
+    use std::io::Write;
+    let mut file=std::fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+    file.write_all(b"Linkdrop package transaction pending\\n")?;
+    file.sync_all()?;
+    #[cfg(unix)] std::fs::File::open(path.parent().ok_or_else(||std::io::Error::other("Missing transaction directory"))?)?.sync_all()?;
+    Ok(())
+}
+pub fn package_recovery_required()->std::io::Result<bool>{marker_pending(&transaction_marker()?)}
+/// Call only after explicit user confirmation that the external manager and
+/// its installers have finished, with the application's instance lock held.
+pub fn acknowledge_package_recovery()->std::io::Result<()>{
+    let path=transaction_marker()?;
+    if marker_pending(&path)?{std::fs::remove_file(path)?;}
+    Ok(())
+}
 pub fn scan(tx:Sender,cancel:Arc<AtomicBool>){
+    if !matches!(package_recovery_required(),Ok(false)){
+        engine::send(&tx,Event::ToolState(empty()));
+        engine::send(&tx,Event::Finished("Package recovery required — restart Linkdrop after the installer finishes.".into(),false));return
+    }
     let rows=scan_rows(&tx,&cancel,None);
     if !cancel.load(Ordering::Acquire){engine::send(&tx,Event::ManagerApproval(pending_manager_approval()));}
     let cancelled=cancel.load(Ordering::Acquire);
@@ -245,6 +282,10 @@ pub fn upgrade(tx:Sender,index:usize,expected:Package){
     // Once a package transaction begins, never terminate it through the media
     // cancellation mechanism. The UI defers closure until this worker returns.
     let cancel=AtomicBool::new(false);
+    if !matches!(package_recovery_required(),Ok(false)){
+        engine::send(&tx,Event::ToolState(empty()));
+        engine::send(&tx,Event::Finished("Package recovery required — no update started.".into(),false));return
+    }
     let mut selected=None;
     let mut manager_identity=None;
     let mut old_version=None;
@@ -274,13 +315,22 @@ pub fn upgrade(tx:Sender,index:usize,expected:Package){
         if index==1&&identities(index,path).is_none_or(|ids|!ids.iter().all(trust::is_approved)){
             engine::log(&tx,"FFmpeg or FFprobe approval changed; update refused.".into());return false
         }
+        let Ok(marker)=transaction_marker()else{return false};
+        if begin_marker(&marker).is_err(){
+            engine::log(&tx,"Could not record package transaction safely; update refused.".into());return false
+        }
         selected=Some(path.clone());manager_identity=Some(manager);old_version=Some(row.version.clone());
         let result=engine::run_package_process(&actual.executable,&args,|line|engine::log(&tx,line.to_owned()));
         match result{
-            Ok(r)=>r.success&&r.verified,
+            Ok(r) if r.success&&r.verified=>std::fs::remove_file(&marker).is_ok(),
+            Ok(_)=>false,
             Err(e)=>{engine::log(&tx,format!("Package manager failed: {e}"));false}
         }
     })();
+    if !matches!(package_recovery_required(),Ok(false)){
+        engine::send(&tx,Event::ToolState(empty()));
+        engine::send(&tx,Event::Finished("Package transaction not verified — finish or repair the installer, then restart Linkdrop.".into(),false));return
+    }
     engine::send(&tx,Event::Status("Rechecking installed executables…".into()));
     let rows=scan_rows(&tx,&cancel,selected.as_deref().map(|p|(index,p)));
     engine::send(&tx,Event::ManagerApproval(pending_manager_approval()));
@@ -339,6 +389,16 @@ pub fn upgrade(tx:Sender,index:usize,expected:Package){
         assert!(ffmpeg_capabilities(&encoders,&muxers));
         assert!(!ffmpeg_capabilities(&encoders[..4],&muxers));
         assert!(!table_has(&[" A..... libmp3lame_other".into()],"libmp3lame"));
+    }
+    #[test]fn package_transaction_marker_blocks_second_attempt(){
+        let dir=tempfile::tempdir().unwrap();
+        let marker=dir.path().join("pending");
+        assert!(!marker_pending(&marker).unwrap());
+        begin_marker(&marker).unwrap();
+        assert!(marker_pending(&marker).unwrap());
+        assert!(begin_marker(&marker).is_err());
+        std::fs::remove_file(&marker).unwrap();
+        assert!(!marker_pending(&marker).unwrap());
     }
     #[test]fn targeted_probe_does_not_fall_back_when_selected_path_is_missing(){
         let dir=tempfile::tempdir().unwrap();
