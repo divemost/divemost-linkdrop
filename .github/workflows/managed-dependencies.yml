@@ -1,10 +1,10 @@
 name: Dependency discovery and package updates validation
 on:
   push:
-    branches: ['feat/managed-dependencies']
+    branches: ['feat/managed-dependencies', 'fix/rust-security-remediation']
     paths: ['rust/**', '.github/workflows/managed-dependencies.yml']
   pull_request:
-    branches: ['feat/rust-port']
+    branches: ['feat/rust-port', 'feat/managed-dependencies']
     paths: ['rust/**', '.github/workflows/managed-dependencies.yml']
 permissions:
   contents: read
@@ -32,5 +32,7 @@ jobs:
         run: rustc --version
       - name: Test core, executable discovery, package-update arguments and process lifecycle
         run: cargo test --manifest-path rust/linkdrop-core/Cargo.toml
-      - name: Compile desktop interface
-        run: cargo check --manifest-path rust/linkdrop-desktop/Cargo.toml
+      - name: Test desktop and settings recovery
+        run: cargo test --manifest-path rust/linkdrop-desktop/Cargo.toml
+      - name: Link desktop executable
+        run: cargo build --manifest-path rust/linkdrop-desktop/Cargo.toml
