@@ -1,7 +1,3 @@
 [workspace]
 members = ["linkdrop-core", "linkdrop-desktop"]
 resolver = "2"
-exclude = ["vendor/iced_renderer-0.14.0"]
-
-[patch.crates-io]
-iced_renderer = { path = "vendor/iced_renderer-0.14.0" }

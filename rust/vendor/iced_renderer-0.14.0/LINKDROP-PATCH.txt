@@ -1,3 +1,0 @@
-Source: crates.io iced_renderer 0.14.0
-Archive SHA-256: 250cc0802408e8c077986ec56c7d07c65f423ee658a4b9fd795a1f2aae5dac05
-Only changes: remove the optional iced_wgpu dependency and references, reject activation of GPU features, and omit upstream standalone lockfile.
