@@ -257,7 +257,7 @@ impl App {
                 content=content.push(text("Linkdrop tries every download anonymously first. Save a sign-in method only for direct YouTube videos that require your account.").size(14));
                 content=content.push(setting_row("Sign-in method","Optional and explicitly authorized.",selector(SIGNIN,&self.draft.sign_in,Message::SignIn),muted));
                 if self.draft.sign_in!="No sign-in fallback"{
-                    content=content.push(text(if self.draft.sign_in=="Use my browser"{"Firefox / LibreWolf profile containing cookies.sqlite"}else{"Exported YouTube Netscape cookie file"}).size(14));
+                    content=content.push(text(if self.draft.sign_in=="Use my browser"{"Firefox / LibreWolf profile (default browser context)"}else{"Exported YouTube Netscape cookie file"}).size(14));
                     content=content.push(row![text_input("Select a private file or profile",&self.draft.credential_path).on_input(Message::Credential).padding(8),fixed_action("Browse…",Some(Message::BrowseCredential),false,105.)].spacing(10));
                     content=content.push(text("Saving authorizes future direct YouTube retries with this method. Do not share cookie files or use another person's browser profile.").size(13).color(muted));
                     content=content.push(fixed_action("Save and test connection",(!self.busy()&&self.ready()).then_some(Message::Test),false,235.));
@@ -314,7 +314,13 @@ impl App {
     }
 }
 fn main()->iced::Result {
+    if !matches!(linkdrop_core::unprivileged_session(),Ok(true)){
+        let _=rfd::MessageDialog::new().set_title("Linkdrop").set_description("Run Linkdrop as a normal user, not as administrator or root. This protects your system when external dependencies are executed.").show();return Ok(())
+    }
     let lock=match settings::instance_lock(){Ok(f)=>f,Err(_)=>{let _=rfd::MessageDialog::new().set_title("Linkdrop").set_description("Linkdrop is already running, or its settings directory is unavailable.").show();return Ok(())}};
+    if let Err(e)=linkdrop_core::cleanup_credential_sessions(){
+        let _=rfd::MessageDialog::new().set_title("Linkdrop").set_description(format!("Credential session cleanup failed: {e}")).show();return Ok(())
+    }
     let settings=match settings::load(){Ok(s)=>s,Err(_)=>{
         let _=rfd::MessageDialog::new().set_title("Linkdrop").set_description("Settings could not be read and no valid backup is available. The original files have been preserved. Repair or move the settings files before restarting.").show();return Ok(())
     }};
