@@ -71,13 +71,9 @@ pub(crate) fn candidates(name:&str)->Vec<PathBuf>{
         dirs.push(PathBuf::from("/home/linuxbrew/.linuxbrew/bin"));
         if let Some(home)=directories::BaseDirs::new(){dirs.push(home.home_dir().join(".linuxbrew/bin"));}
     }
-    // Explicit, portable tools are also external; never overwrite them.
-    if let Ok(p)=std::env::current_exe(){
-        if let Some(dir)=p.parent(){dirs.push(dir.join("tools"));}
-        #[cfg(target_os="macos")] if let Some(parent)=p.parent().and_then(Path::parent).and_then(Path::parent).and_then(Path::parent){
-            if p.parent().and_then(Path::file_name).is_some_and(|n|n=="MacOS"){dirs.push(parent.join("tools"));}
-        }
-    }
+    // Do not execute arbitrary binaries merely because they are located next
+    // to the downloaded application. Portable tools must be explicitly placed
+    // on the user's PATH; normal package-manager locations still work.
     files.extend(dirs.into_iter().filter(|p|p.is_absolute()).map(|p|p.join(&exe)));
     let mut seen=HashSet::new();
     files.into_iter().filter(|p|p.is_absolute()&&p.exists()&&seen.insert(p.clone())).collect()
@@ -91,12 +87,16 @@ fn probe_path(i:usize,path:&Path,cancel:&AtomicBool)->Option<String>{
     if !result.success{return None}
     let version=result.captured.iter().find_map(|s|{
         let v=match i{
-            0=>s.trim(),
+            0=>{let v=s.trim();if !v.chars().next().is_some_and(|c|c.is_ascii_digit())||!v.contains('.'){return None}v},
             1=>s.strip_prefix("ffmpeg version ")?.split_whitespace().next()?,
             _=>s.strip_prefix("deno ")?.split_whitespace().next()?,
         };
         if v.is_empty()||!v.bytes().any(|b|b.is_ascii_digit()){None}else{Some(v.chars().take(80).collect::<String>())}
     })?;
+    if i==0{
+        let help=engine::run_process(path,&["--ignore-config".into(),"--no-plugin-dirs".into(),"--help".into()],cancel,Some(Duration::from_secs(8)),|_|{}).ok()?;
+        if !help.success||!["--no-js-runtimes","--no-remote-components","--progress-template","--no-plugin-dirs"].iter().all(|flag|help.captured.iter().any(|line|line.contains(flag))){return None}
+    }
     if i==1{
         // yt-dlp uses --ffmpeg-location pointing at this directory. Do not mix
         // FFmpeg with an unrelated FFprobe installation elsewhere on PATH.
