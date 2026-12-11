@@ -26,10 +26,12 @@ jobs:
             libvulkan1 mesa-vulkan-drivers libgl1-mesa-dri \
             xvfb xauth xdotool openbox imagemagick dbus-x11 fonts-dejavu-core \
             ffmpeg python3-venv
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
       - name: Test core including native Linux process cancellation
-        run: cargo test --manifest-path rust/linkdrop-core/Cargo.toml
+        run: cargo +1.100.1 test --locked --manifest-path rust/Cargo.toml --workspace
       - name: Build native Linux desktop
-        run: cargo build --release --manifest-path rust/linkdrop-desktop/Cargo.toml
+        run: cargo +1.100.1 build --locked --release --manifest-path rust/Cargo.toml -p linkdrop-desktop
       - name: Install real media tools in runner temporary storage
         run: |
           python3 -m venv "$RUNNER_TEMP/linkdrop-venv"
@@ -51,7 +53,7 @@ jobs:
           xvfb-run -a -s '-screen 0 1280x900x24 -dpi 96' dbus-run-session -- bash -c '
             openbox > linux-evidence/window-manager.log 2>&1 &
             sleep 2
-            python3 -u rust/tests/linux_gui_smoke.py rust/linkdrop-desktop/target/release/Linkdrop linux-evidence
+            python3 -u rust/tests/linux_gui_smoke.py rust/target/release/Linkdrop linux-evidence
           ' 2>&1 | tee linux-evidence/smoke.log
         shell: bash
       - name: Package Linux development binary
@@ -61,7 +63,7 @@ jobs:
             -C rust/linkdrop-desktop/target/release Linkdrop \
             -C "$GITHUB_WORKSPACE" LICENSE THIRD-PARTY-NOTICES.md rust/README.md
           (cd linux-dist && sha256sum *.tar.gz > SHA256SUMS.txt)
-          cp rust/linkdrop-desktop/Cargo.lock linux-dist/
+          cp rust/Cargo.lock linux-dist/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
