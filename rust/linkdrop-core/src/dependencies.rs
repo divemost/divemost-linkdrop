@@ -6,7 +6,7 @@ use std::{collections::HashSet,path::{Path,PathBuf},sync::{atomic::{AtomicBool,O
 #[derive(Debug,Clone)]
 pub struct ToolStatus{
     pub name:&'static str,pub id:&'static str,pub path:Option<PathBuf>,pub version:String,pub status:String,
-    pub usable:bool,pub package:Option<Package>,
+    pub usable:bool,pub package:Option<Package>,pub update:Update,
 }
 const SPECS:[(&str,&str,&str);3]=[("yt-dlp","yt-dlp","--version"),("FFmpeg","ffmpeg","-version"),("Deno","deno","--version")];
 fn executable(name:&str)->String{if cfg!(windows){format!("{name}.exe")}else{name.to_owned()}}
@@ -109,7 +109,7 @@ fn probe_path(i:usize,path:&Path,cancel:&AtomicBool)->Option<String>{
     }
     Some(version)
 }
-fn blank(i:usize)->ToolStatus{ToolStatus{name:SPECS[i].0,id:SPECS[i].1,path:None,version:String::new(),status:"Checking…".into(),usable:false,package:None}}
+fn blank(i:usize)->ToolStatus{ToolStatus{name:SPECS[i].0,id:SPECS[i].1,path:None,version:String::new(),status:"Checking…".into(),usable:false,package:None,update:Update::Unknown}}
 pub fn empty()->Vec<ToolStatus>{(0..3).map(blank).collect()}
 fn probe(i:usize,cancel:&AtomicBool)->ToolStatus{
     let mut t=blank(i);
@@ -145,7 +145,8 @@ fn scan_rows(tx:&Sender,cancel:&AtomicBool)->Vec<ToolStatus>{
             if let Some(path)=&rows[i].path{
                 if let Some(package)=package_updates::owner(i,path,cancel){
                     let manager=package.manager.name();
-                    rows[i].status=match package_updates::check(&package,cancel){
+                    rows[i].update=package_updates::check(&package,cancel);
+                    rows[i].status=match rows[i].update{
                         Update::Available=>format!("Installed via {manager} — update available"),
                         Update::NoneReported=>format!("Installed via {manager} — no update reported"),
                         Update::Unknown=>format!("Installed via {manager} — update status unverified"),
@@ -178,8 +179,11 @@ pub fn upgrade(tx:Sender,index:usize,expected:Package){
             engine::log(&tx,"Package ownership changed; update refused.".into());return false
         }
         engine::send(&tx,Event::Status(format!("Updating {} with {}…",row.name,actual.manager.name())));
-        let args=package_updates::upgrade_args(&actual);
-        let result=engine::run_process(&actual.executable,&args,&cancel,None,|line|engine::log(&tx,line.to_owned()));
+        if package_updates::check(&actual,&cancel)!=Update::Available{
+            engine::log(&tx,"Update is no longer confirmed; no package command executed.".into());return false
+        }
+        let Some(args)=package_updates::upgrade_args(&actual)else{return false};
+        let result=engine::run_package_process(&actual.executable,&args,|line|engine::log(&tx,line.to_owned()));
         match result{
             Ok(r)=>r.success&&r.verified,
             Err(e)=>{engine::log(&tx,format!("Package manager failed: {e}"));false}
