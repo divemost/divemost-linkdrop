@@ -12,6 +12,20 @@ pub struct Package {pub manager:Manager,pub executable:PathBuf,pub id:&'static s
 #[derive(Debug,Clone,PartialEq,Eq)]
 pub enum Update { Available, NoneReported, Unknown }
 
+// The caller must independently verify manager executable identity and
+// re-establish ownership of the original discovery path after the transaction.
+// A Homebrew upgrade can legitimately move the resolved path to a new keg.
+pub(crate) fn same_installation(before:&Package,after:&Package)->bool{
+    before.manager==after.manager&&before.executable==after.executable&&
+    before.id==after.id&&before.scope==after.scope
+}
+#[cfg(unix)]
+fn same_file_path(a:&Path,b:&Path)->bool{
+    match (std::fs::canonicalize(a),std::fs::canonicalize(b)){
+        (Ok(a),Ok(b))=>a==b,_=>false
+    }
+}
+
 fn run(path:&Path,args:&[&str],cancel:&AtomicBool)->Option<RunResult>{
     if cancel.load(Ordering::Acquire)||crate::trust::require(path).is_err(){return None}
     engine::run_process(path,&args.iter().map(|s|s.to_string()).collect::<Vec<_>>(),cancel,Some(Duration::from_secs(25)),|_|{}).ok()
@@ -35,8 +49,11 @@ fn brew_owner(i:usize,path:&Path,cancel:&AtomicBool)->Option<Package>{
         if !list.captured.iter().any(|s|s.split_whitespace().next()==Some(id)&&s.split_whitespace().nth(1).is_some()){continue}
         let prefix=run(&brew,&["--prefix","--installed",id],cancel).filter(|r|r.success);
         let Some(active)=prefix.and_then(|r|r.captured.into_iter().map(PathBuf::from).find(|p|p.is_absolute()&&p.is_dir()))else{continue};
-        if !within(path,&active){continue}
-        if i==1&&!path.parent().is_some_and(|p|within(&p.join("ffprobe"),&active)){continue}
+        if !within(path,&active)||!same_file_path(path,&active.join("bin").join(id)){continue}
+        if i==1&&!path.parent().is_some_and(|p|{
+            let probe=p.join("ffprobe");
+            within(&probe,&active)&&same_file_path(&probe,&active.join("bin/ffprobe"))
+        }){continue}
         return Some(Package{manager:Manager::Homebrew,executable:brew,id,scope:None,selected:std::fs::canonicalize(path).ok()?})
     }
     None
@@ -63,13 +80,25 @@ fn winget_owner(i:usize,path:&Path,cancel:&AtomicBool)->Option<Package>{
     }).filter(|owned|*owned).map(|_|*scope))?;
     let winget=dependencies::find("winget")?;
     let r=run(&winget,&["list","--id",id,"--exact","--source","winget","--scope",scope,"--disable-interactivity"],cancel)?;
-    if !r.success||!r.captured.iter().any(|s|s.split_whitespace().any(|p|p.eq_ignore_ascii_case(id))){return None}
+    if !r.success||!winget_installed(&r.captured,id){return None}
     Some(Package{manager:Manager::WinGet,executable:winget,id,scope:Some(scope),selected:actual})
 }
 pub fn owner(i:usize,path:&Path,cancel:&AtomicBool)->Option<Package>{
     #[cfg(windows)] {winget_owner(i,path,cancel)}
     #[cfg(unix)] {brew_owner(i,path,cancel)}
     #[cfg(not(any(windows,unix)))] {let _=(i,path,cancel);None}
+}
+#[cfg(any(windows,test))]
+fn winget_installed(lines:&[String],id:&str)->bool{
+    // Match a package table row, not a warning mentioning the package ID.
+    lines.iter().any(|s|{
+        let words:Vec<&str>=s.split_whitespace().collect();
+        words.iter().position(|v|v.eq_ignore_ascii_case(id)).is_some_and(|i|
+            i>0&&(words.len()==i+3||words.len()==i+4)&&
+            words.last().is_some_and(|v|v.eq_ignore_ascii_case("winget"))&&
+            !words[i+1].eq_ignore_ascii_case("unknown")&&
+            words[i+1].bytes().any(|b|b.is_ascii_digit()))
+    })
 }
 fn winget_available(lines:&[String],id:&str)->bool{
     lines.iter().any(|s|{
@@ -100,6 +129,25 @@ pub fn upgrade_args(p:&Package)->Option<Vec<String>>{
 #[cfg(test)]
 mod tests{
     use super::*;
+    #[test]fn installation_identity_allows_new_keg_but_not_other_manager_or_scope(){
+        let before=Package{manager:Manager::Homebrew,executable:"/opt/homebrew/bin/brew".into(),id:"yt-dlp",scope:None,selected:"/opt/homebrew/Cellar/yt-dlp/1/bin/yt-dlp".into()};
+        let mut after=before.clone();
+        after.selected="/opt/homebrew/Cellar/yt-dlp/2/bin/yt-dlp".into();
+        assert!(same_installation(&before,&after));
+        after.executable="/usr/local/bin/brew".into();
+        assert!(!same_installation(&before,&after));
+        let before=Package{manager:Manager::WinGet,executable:"winget.exe".into(),id:"yt-dlp.yt-dlp",scope:Some("user"),selected:"C:/tools/yt-dlp.exe".into()};
+        let mut after=before.clone();after.scope=Some("machine");
+        assert!(!same_installation(&before,&after));
+    }
+    #[test]fn winget_ownership_requires_package_row(){
+        let id="yt-dlp.yt-dlp";
+        let lines=|s:&str|vec![s.to_owned()];
+        assert!(winget_installed(&lines("yt-dlp yt-dlp.yt-dlp 1.0 winget"),id));
+        assert!(winget_installed(&lines("yt-dlp yt-dlp.yt-dlp 1.0 2.0 winget"),id));
+        assert!(!winget_installed(&lines("Warning: package yt-dlp.yt-dlp not found"),id));
+        assert!(!winget_installed(&lines("yt-dlp yt-dlp.yt-dlp Unknown winget"),id));
+    }
     #[test]fn exact_package_upgrade_only(){
         let p=Package{manager:Manager::Homebrew,executable:"/opt/homebrew/bin/brew".into(),id:"yt-dlp",scope:None,selected:"/opt/homebrew/bin/yt-dlp".into()};
         assert_eq!(upgrade_args(&p).unwrap(),vec!["upgrade","--formula","yt-dlp"]);
