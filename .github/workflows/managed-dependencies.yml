@@ -29,6 +29,16 @@ jobs:
           test -f Cargo.lock
           cargo +1.100.1 metadata --locked --format-version 1 > dependency-inventory.json
           sha256sum Cargo.lock
+          python3 - <<'PY'
+          import tomllib
+          lock = tomllib.load(open("Cargo.lock", "rb"))
+          names = {p["name"] for p in lock["package"]}
+          forbidden = {"iced_wgpu", "cryoglyph", "lru", "wgpu"} & names
+          assert not forbidden, f"GPU dependencies still resolved: {forbidden}"
+          renderer, = [p for p in lock["package"] if p["name"] == "iced_renderer"]
+          assert renderer["version"] == "0.14.0" and "source" not in renderer
+          PY
+          test -s vendor/iced_renderer-0.14.0/LICENSE
           mkdir -p dependency-trees
           printf 'target\tcrate\tactive_normal_or_build\n' > advisory-exposure.tsv
           for target in x86_64-pc-windows-msvc x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin; do
