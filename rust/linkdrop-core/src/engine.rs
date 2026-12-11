@@ -72,7 +72,10 @@ pub fn arguments(r:&Request,link:&str,auth:Option<&Auth>,client:&str)->Vec<Strin
     match r.purpose {
         Purpose::TestSignIn=>a.extend(["--simulate".into(),"--print".into(),"id".into()]),
         Purpose::Inspect=>a.extend(["--simulate".into(),"--list-formats".into()]),
-        Purpose::Download=>r.media.add_args(&mut a),
+        Purpose::Download=>{
+            r.media.add_args(&mut a);
+            a.extend(["--no-simulate".into(),"--print".into(),format!("after_move:{}%(filepath)s",crate::output::MARKER)]);
+        },
     }
     a.extend(["--".into(),link.into()]);a
 }
@@ -296,6 +299,8 @@ pub fn run_batch(mut r:Request,tx:Sender,cancel:Arc<AtomicBool>){
             let mut clients=vec![if youtube{r.client.clone()}else{"default".into()}];
             if youtube&&r.alternative_clients&&r.purpose==Purpose::Download{for name in ["android_vr","web_embedded","mweb"]{if !clients.iter().any(|c|c==name){clients.push(name.into());}}}
             let mut index=0;
+            let snapshot=if r.purpose==Purpose::Download{Some(crate::output::Snapshot::new(&r.target)?)}else{None};
+            let mut existing=false;
             let success=loop{
                 let client=&clients[index];
                 // Check the exact approved identities again before every
@@ -308,8 +313,10 @@ pub fn run_batch(mut r:Request,tx:Sender,cancel:Arc<AtomicBool>){
                 let auth=prepared.as_ref().map(|p|&p.auth);
                 let args=arguments(&r,&link,auth,client);
                 crate::trust::require(&r.tools.ytdlp).map_err(|_|"yt-dlp changed before launch. Recheck Manage dependencies.")?;
+                let mut final_report=crate::output::FinalReport::default();
                 let result=run_inner(&r.tools.ytdlp,&args,&cancel,if r.purpose==Purpose::Download{None}else{Some(Duration::from_secs(120))},true,false,|line|{
                     // Authenticated logs are suppressed: they may expose local credential paths.
+                    if final_report.observe(line){return}
                     if let Some(p)=line.strip_prefix("LINKDROP:"){
                         if let Some(number)=p.trim().split('%').next().and_then(|v|v.trim().parse::<f32>().ok()).filter(|v|v.is_finite()){
                             let detail=if active_auth{format!("{number:.1}%")}else{redact_log(p.trim())};
@@ -324,7 +331,17 @@ pub fn run_batch(mut r:Request,tx:Sender,cancel:Arc<AtomicBool>){
                 if let Some(p)=prepared{p.cleanup()?;}
                 if !result.verified{return Err("Process completion could not be verified; batch stopped.".into())}
                 if result.cancelled{break false}
-                if result.success{break true}
+                if result.success{
+                    if let Some(snapshot)=&snapshot{
+                        send(&tx,Event::Status(format!("{prefix}Verifying media…")));
+                        match snapshot.verify(&final_report,&ffprobe,&r.media,&cancel){
+                            Ok(crate::output::FileOutcome::Downloaded)=>{},
+                            Ok(crate::output::FileOutcome::Existing)=>{existing=true;},
+                            Err(message)=>{log(&tx,message);break false},
+                        }
+                    }
+                    break true
+                }
                 if youtube&&!active_auth&&!result.outcome.media_started&&result.outcome.auth_required&&r.auth.is_some()&&r.purpose==Purpose::Download{
                     active_auth=true;send(&tx,Event::Status(format!("{prefix}Retrying with saved sign-in…")));continue
                 }
@@ -332,11 +349,11 @@ pub fn run_batch(mut r:Request,tx:Sender,cancel:Arc<AtomicBool>){
                 break false
             };
             if cancel.load(Ordering::Acquire){break}
-            r.batch.record(success);
-            log(&tx,format!("{prefix}{}",if success{"Completed"}else{"Failed"}));
+            if success&&existing{r.batch.record_existing();}else{r.batch.record(success);}
+            log(&tx,format!("{prefix}{}",if success&&existing{"Already existed (verified)"}else if success{"Completed"}else{"Failed"}));
             if r.purpose!=Purpose::Download{return Ok((if success{"Diagnostic complete".into()}else{"Diagnostic failed".into()},success))}
         }
-        let ok=r.batch.unfinished()==0&&r.batch.failed().is_empty();
+        let ok=!cancel.load(Ordering::Acquire)&&r.batch.unfinished()==0&&r.batch.failed().is_empty();
         Ok((if cancel.load(Ordering::Acquire){format!("Cancelled — {}",r.batch.summary())}else{r.batch.summary()},ok))
     })();
     let (message,success)=result.unwrap_or_else(|e|(e,false));send(&tx,Event::Finished(message,success));
@@ -346,6 +363,18 @@ mod tests{
     use super::*;
     fn request()->Request{Request{batch:Batch::from_input("https://youtu.be/dQw4w9WgXcQ").unwrap(),target:PathBuf::from("/output"),media:Media::default(),tools:Tools{ytdlp:"yt-dlp".into(),ffmpeg:"/tools/ffmpeg".into(),deno:"/tools/deno".into()},auth:None,alternative_clients:true,diagnostics:false,client:"default".into(),purpose:Purpose::Download}}
     #[test]fn no_auth_for_non_youtube_and_literal_url(){let r=request();let auth=Auth::FirefoxProfile("/private".into());let a=arguments(&r,"https://example.org/a?x=1&z=2",Some(&auth),"web");assert!(!a.iter().any(|v|v=="--cookies-from-browser"||v=="--extractor-args"));assert_eq!(a[a.len()-2],"--");assert_eq!(a.last().unwrap(),"https://example.org/a?x=1&z=2");}
+    #[test]fn final_path_requested_only_for_downloads(){
+        let mut r=request();
+        let link="https://example.org/a";
+        let a=arguments(&r,link,None,"default");
+        assert!(a.windows(2).any(|w|w[0]=="--print"&&w[1]=="after_move:LINKDROP_FILE:%(filepath)s"));
+        assert!(a.iter().any(|v|v=="--no-simulate"));
+        for purpose in [Purpose::Inspect,Purpose::TestSignIn]{
+            r.purpose=purpose;
+            let a=arguments(&r,link,None,"default");
+            assert!(!a.iter().any(|v|v.contains("LINKDROP_FILE:")));
+        }
+    }
     #[test]fn format_constraints(){let mut m=Media::default();m.audio_codec=AudioCodec::Opus;assert!(m.validate().is_err());m.format=Format::Mkv;assert!(m.validate().is_ok());}
     #[test]fn logs_redact_sensitive_content(){
         for raw in ["https://example.org/a?token=secret","Authorization: Bearer abc","Cookie: abc","[debug] Command-line config: ['secret']"]{
