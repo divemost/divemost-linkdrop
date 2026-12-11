@@ -62,7 +62,7 @@ pub fn arguments(r:&Request,link:&str,auth:Option<&Auth>,client:&str)->Vec<Strin
     a.extend(["--ffmpeg-location".into(),r.tools.ffmpeg.parent().unwrap_or(&r.tools.ffmpeg).to_string_lossy().into_owned(),"--js-runtimes".into(),format!("deno:{}",r.tools.deno.display()),"-P".into(),r.target.to_string_lossy().into_owned(),"-o".into(),r.media.output_template(link),"--progress-template".into(),"download:LINKDROP:%(progress._percent_str)s | %(progress._speed_str)s | ETA %(progress._eta_str)s".into()]);
     if youtube {
         match auth {
-            Some(Auth::FirefoxProfile(path))=>{a.retain(|v|v!="--no-cookies-from-browser");a.extend(["--cookies-from-browser".into(),format!("firefox:{}",path.display())]);}
+            Some(Auth::FirefoxProfile(_))=>{}, // Only Prepared may convert a profile into a scoped cookie file.
             Some(Auth::CookieFile(path))=>{a.retain(|v|v!="--no-cookies");a.extend(["--cookies".into(),path.to_string_lossy().into_owned()]);}
             None=>{}
         }
@@ -107,7 +107,10 @@ pub fn hidden_command(path:&Path)->Command{
     #[cfg(windows)] {use std::os::windows::process::CommandExt;c.creation_flags(0x08000000);}
     #[cfg(unix)] {use std::os::unix::process::CommandExt;c.process_group(0);}
     // Avoid loading libraries or configuration from an arbitrary download folder.
-    if let Some(dir)=path.parent(){c.current_dir(dir);}
+    #[cfg(windows)] {
+        if let Some(root)=std::env::var_os("SystemRoot"){c.current_dir(PathBuf::from(root).join("System32"));}
+    }
+    #[cfg(unix)] {c.current_dir("/");}
     c
 }
 #[derive(Debug)]
