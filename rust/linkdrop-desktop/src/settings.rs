@@ -73,6 +73,15 @@ mod tests{
         fs::write(d.path().join("settings.json"),b"broken").unwrap();
         assert_eq!(load_from(d.path()).unwrap().theme,"Dark");
     }
+    #[test]fn recovered_settings_do_not_restore_revoked_authorization(){
+        let d=tempfile::tempdir().unwrap();
+        let mut s=Settings{sign_in:"Use my browser".into(),credential_path:"synthetic-profile".into(),..Settings::default()};
+        save_to(d.path(),&s).unwrap();
+        s.sign_in="No sign-in fallback".into();s.credential_path.clear();save_to(d.path(),&s).unwrap();
+        fs::write(d.path().join("settings.json"),b"broken").unwrap();
+        let restored=load_from(d.path()).unwrap();
+        assert_eq!(restored.sign_in,"No sign-in fallback");assert!(restored.credential_path.is_empty());
+    }
     #[test]fn corrupt_settings_are_not_silently_reset(){
         let d=tempfile::tempdir().unwrap();
         fs::write(d.path().join("settings.json"),b"broken").unwrap();
