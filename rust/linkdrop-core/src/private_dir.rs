@@ -81,7 +81,13 @@ mod win{
         unsafe{GetFileSecurityW(name.as_ptr(),DACL_SECURITY_INFORMATION,null_mut(),0,&mut size);}
         let mut actual=buffer(size)?;
         if unsafe{GetFileSecurityW(name.as_ptr(),DACL_SECURITY_INFORMATION,actual.as_mut_ptr().cast(),size,&mut size)}==0{return Err(io::Error::last_os_error())}
-        if dacl_string(actual.as_mut_ptr().cast())?!=dacl_string(expected.0)?{return Err(io::Error::other("Private directory DACL could not be verified"))}
+        let actual=dacl_string(actual.as_mut_ptr().cast())?;
+        let expected=dacl_string(expected.0)?;
+        // Windows may add an auto-inheritance bookkeeping flag (AI). Require
+        // a protected DACL and exactly the expected ACE, independent of AI.
+        if !actual.starts_with("D:P")||actual.split_once('(').map(|(_,aces)|aces)!=expected.split_once('(').map(|(_,aces)|aces){
+            return Err(io::Error::other("Private directory DACL could not be verified"))
+        }
         Ok(())
     }
 }
