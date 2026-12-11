@@ -1,4 +1,4 @@
-name: Managed dependencies validation
+name: Dependency discovery validation
 on:
   push:
     branches: ['feat/managed-dependencies']
@@ -27,10 +27,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential pkg-config libxkbcommon-dev libwayland-dev libgtk-3-dev libdbus-1-dev libudev-dev liblzma-dev
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libxkbcommon-dev libwayland-dev libgtk-3-dev libdbus-1-dev libudev-dev
       - name: Check native toolchain
         run: rustc --version
-      - name: Test core, verified activation, external reuse and process lifecycle
+      - name: Test core, external executable discovery and process lifecycle
         run: cargo test --manifest-path rust/linkdrop-core/Cargo.toml
       - name: Compile desktop interface
         run: cargo check --manifest-path rust/linkdrop-desktop/Cargo.toml
