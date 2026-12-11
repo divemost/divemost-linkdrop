@@ -13,7 +13,7 @@ pub struct Package {pub manager:Manager,pub executable:PathBuf,pub id:&'static s
 pub enum Update { Available, NoneReported, Unknown }
 
 fn run(path:&Path,args:&[&str],cancel:&AtomicBool)->Option<RunResult>{
-    if cancel.load(Ordering::Acquire){return None}
+    if cancel.load(Ordering::Acquire)||crate::trust::require(path).is_err(){return None}
     engine::run_process(path,&args.iter().map(|s|s.to_string()).collect::<Vec<_>>(),cancel,Some(Duration::from_secs(25)),|_|{}).ok()
 }
 fn within(path:&Path,root:&Path)->bool{
