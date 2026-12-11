@@ -238,7 +238,17 @@ fn run_inner(path:&Path,args:&[String],cancel:&AtomicBool,timeout:Option<Duratio
             // Also clean up silent descendants that closed their inherited pipes.
             // Signal before reaping to avoid targeting a reused process-group ID.
             let rc=unsafe{libc::kill(-(child.id() as i32),libc::SIGKILL)};
-            if rc!=0&&io::Error::last_os_error().raw_os_error()!=Some(libc::ESRCH){pipe_ok=false;}
+            if rc!=0{
+                let errno=io::Error::last_os_error().raw_os_error();
+                // Darwin returns EPERM for a group containing only its
+                // exited, unreaped leader. This exception is limited to
+                // this final drain branch: waitid has confirmed leader exit
+                // and BOTH pipes have reached EOF. Never accept EPERM for
+                // a running leader or as evidence of successful cancellation.
+                let normal_empty_group=errno==Some(libc::ESRCH)
+                    ||(cfg!(target_os="macos")&&!stopped&&pipe_ok&&errno==Some(libc::EPERM));
+                if !normal_empty_group{pipe_ok=false;}
+            }
             status=Some(child.wait()?);break
         }
         if status.is_some()&&done>=2{break}
