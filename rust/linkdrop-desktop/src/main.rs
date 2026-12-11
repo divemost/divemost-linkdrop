@@ -73,7 +73,7 @@ impl App {
     fn muted(&self)->Color{rgb(if self.dark(){0xbecece}else{0x455759})}
     fn theme(&self)->Theme{
         let dark=self.dark();
-        Theme::custom("Linkdrop".into(),theme::Palette{background:rgb(if dark{0x161c1e}else{0xf6f9f8}),text:rgb(if dark{0xebf2f1}else{0x19292b}),primary:rgb(if dark{0x60d8c5}else{0x00645b}),success:rgb(if dark{0x60d8c5}else{0x00645b}),warning:rgb(if dark{0xe5bc72}else{0x805800}),danger:rgb(if dark{0xff9f9f}else{0xb42318})})
+        Theme::custom("Linkdrop",theme::Palette{background:rgb(if dark{0x161c1e}else{0xf6f9f8}),text:rgb(if dark{0xebf2f1}else{0x19292b}),primary:rgb(if dark{0x60d8c5}else{0x00645b}),success:rgb(if dark{0x60d8c5}else{0x00645b}),warning:rgb(if dark{0xe5bc72}else{0x805800}),danger:rgb(if dark{0xff9f9f}else{0xb42318})})
     }
     fn subscription(&self)->Subscription<Message>{
         Subscription::batch([iced::time::every(Duration::from_millis(if self.worker.is_some(){80}else{500})).map(|_|Message::Tick),window::close_requests().map(Message::CloseRequested),iced::system::theme_changes().map(Message::SystemTheme)])
