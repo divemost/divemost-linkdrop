@@ -11,7 +11,8 @@ path = "src/main.rs"
 
 [dependencies]
 linkdrop-core = { path = "../linkdrop-core" }
-iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia", "fira-sans", "tokio", "image", "svg", "x11", "wayland", "linux-theme-detection"] }
+iced = { version = "=0.14.0", default-features = false, features = ["tiny-skia", "fira-sans", "tokio", "image-without-codecs", "svg", "x11", "wayland", "linux-theme-detection"] }
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 directories = "6"
