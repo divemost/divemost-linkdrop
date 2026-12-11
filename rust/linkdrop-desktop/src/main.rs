@@ -2,7 +2,7 @@
 #![cfg_attr(all(windows,not(debug_assertions)),windows_subsystem="windows")]
 mod settings;
 use iced::{alignment::Horizontal,clipboard,theme,window,Color,Element,Length,Size,Subscription,Task,Theme};
-use iced::widget::{button,checkbox,column,container,horizontal_space,image,pick_list,progress_bar,row,scrollable,svg,text,text_input,Column};
+use iced::widget::{button,checkbox,column,container,space,image,pick_list,progress_bar,row,scrollable,svg,text,text_input,Column};
 use linkdrop_core::{Batch,engine::{self,AudioCodec,Auth,Content,Event,Format,Media,Purpose,Request,VideoCodec},dependencies::{self,ToolStatus}};
 use std::{collections::VecDeque,path::PathBuf,sync::{atomic::{AtomicBool,Ordering},mpsc,Arc},thread,time::{Duration,Instant}};
 use settings::Settings;
@@ -26,14 +26,14 @@ enum Kind { Scan, Media, Update }
 struct Worker { kind:Kind, rx:mpsc::Receiver<Event>, cancel:Arc<AtomicBool>, started:Instant }
 #[derive(Clone,Debug)]
 enum Message {
-    Tick, CloseRequested(window::Id), Links(String), Paste, Pasted(Option<String>), Content(String), Format(String), Quality(String),
+    Tick, SystemTheme(theme::Mode), CloseRequested(window::Id), Links(String), Paste, Pasted(Option<String>), Content(String), Format(String), Quality(String),
     Folder(String), Browse, PickFolder(Option<PathBuf>), Start, Cancel, ToggleDetails,
     ShowSettings, Tab(usize), Theme(String), SignIn(String), Credential(String), BrowseCredential, PickCredential(Option<PathBuf>),
     Client(String), Alternative(bool), Diagnostics(bool), VideoCodec(String), AudioCodec(String),
     Save, Back, Inspect, Test, Dependencies, Check, ReleasePage, DependencyLink(&'static str), UpgradeDependency(usize), ApproveDependency(usize), ApproveManager,
 }
 struct App {
-    _lock:std::fs::File, settings:Settings, draft:Settings, page:Page, tab:usize,
+    _lock:Arc<std::fs::File>, settings:Settings, draft:Settings, page:Page, tab:usize,
     links:String, content:String, format:String, quality:String, folder:String,
     rows:Vec<ToolStatus>, worker:Option<Worker>, details:bool, log:VecDeque<String>,
     status:String, detail:String, progress:f32, dependency_log:VecDeque<String>, dependency_status:String,
@@ -61,22 +61,22 @@ fn field<'a>(label:&str,control:Element<'a,Message>)->Element<'a,Message>{
     column![text(label.to_owned()).size(13),control].spacing(5).width(Length::Fill).into()
 }
 impl App {
-    fn new(lock:std::fs::File,settings:Settings)->Self{
+    fn new(lock:Arc<std::fs::File>,settings:Settings)->Self{
         let first=!settings.setup_complete;
         let mut a=Self{_lock:lock,folder:settings.folder.clone(),draft:settings.clone(),settings,page:if first{Page::Dependencies}else{Page::Main},tab:0,
             links:String::new(),content:CONTENT[0].into(),format:VIDEO[0].into(),quality:RESOLUTION[0].into(),rows:dependencies::empty(),worker:None,details:false,
             log:VecDeque::new(),status:"Checking required tools…".into(),detail:String::new(),progress:0.,dependency_log:VecDeque::new(),dependency_status:"Checking dependencies…".into(),dependency_detail:String::new(),dependency_progress:0.,close_after:None,
-            manager_approval:None,system_dark:matches!(dark_light::detect(),dark_light::Mode::Dark),logo:image::Handle::from_bytes(include_bytes!("../../../Linkdrop.png").as_slice())};
+            manager_approval:None,system_dark:false,logo:image::Handle::from_bytes(include_bytes!("../../../Linkdrop.png").as_slice())};
         a.scan();a
     }
     fn dark(&self)->bool{match self.settings.theme.as_str(){"Light"=>false,"Dark"=>true,_=>self.system_dark}}
     fn muted(&self)->Color{rgb(if self.dark(){0xbecece}else{0x455759})}
     fn theme(&self)->Theme{
         let dark=self.dark();
-        Theme::custom("Linkdrop".into(),theme::Palette{background:rgb(if dark{0x161c1e}else{0xf6f9f8}),text:rgb(if dark{0xebf2f1}else{0x19292b}),primary:rgb(if dark{0x60d8c5}else{0x00645b}),success:rgb(if dark{0x60d8c5}else{0x00645b}),danger:rgb(if dark{0xff9f9f}else{0xb42318})})
+        Theme::custom("Linkdrop".into(),theme::Palette{background:rgb(if dark{0x161c1e}else{0xf6f9f8}),text:rgb(if dark{0xebf2f1}else{0x19292b}),primary:rgb(if dark{0x60d8c5}else{0x00645b}),success:rgb(if dark{0x60d8c5}else{0x00645b}),warning:rgb(if dark{0xe5bc72}else{0x805800}),danger:rgb(if dark{0xff9f9f}else{0xb42318})})
     }
     fn subscription(&self)->Subscription<Message>{
-        Subscription::batch([iced::time::every(Duration::from_millis(if self.worker.is_some(){80}else{500})).map(|_|Message::Tick),window::close_requests().map(Message::CloseRequested)])
+        Subscription::batch([iced::time::every(Duration::from_millis(if self.worker.is_some(){80}else{500})).map(|_|Message::Tick),window::close_requests().map(Message::CloseRequested),iced::system::theme_changes().map(Message::SystemTheme)])
     }
     fn busy(&self)->bool{self.worker.is_some()}
     fn updating(&self)->bool{self.worker.as_ref().is_some_and(|w|w.kind==Kind::Update)}
@@ -196,6 +196,7 @@ impl App {
     fn update(&mut self,m:Message)->Task<Message>{
         match m{
             Message::Tick=>return self.tick(),
+            Message::SystemTheme(mode)=>self.system_dark=matches!(mode,theme::Mode::Dark),
             Message::CloseRequested(id)=>{if self.busy(){self.close_after=Some(id);if self.updating(){self.dependency_detail="Linkdrop will close after the package manager finishes.".into();}else{self.cancel()}}else{return window::close(id)}},
             Message::Links(s)=>self.links=s,Message::Paste=>return clipboard::read().map(Message::Pasted),
             Message::Pasted(s)=>{if let Some(s)=s{self.links=s.trim().replace("\r\n",",").replace(['\r','\n'],",");}},
@@ -238,7 +239,7 @@ impl App {
         let icon=svg(svg::Handle::from_memory(svg_src.into_bytes())).width(20).height(20);
         let gear_btn=button(icon).padding(7).style(button::secondary);
         let gear_btn=if busy{gear_btn}else{gear_btn.on_press(Message::ShowSettings)};
-        let title=row![image(self.logo.clone()).width(46).height(46),text("Linkdrop").size(30),horizontal_space(),gear_btn].spacing(12).align_y(iced::Alignment::Center);
+        let title=row![image(self.logo.clone()).width(46).height(46),text("Linkdrop").size(30),space::horizontal(),gear_btn].spacing(12).align_y(iced::Alignment::Center);
         let mut url=text_input("Paste video links",&self.links).padding(8);let mut folder=text_input("Select a folder",&self.folder).padding(8);
         if !busy{url=url.on_input(Message::Links);if ready{url=url.on_submit(Message::Start)}folder=folder.on_input(Message::Folder)}
         let fields=row![
@@ -283,8 +284,8 @@ impl App {
             _=>{
                 content=content.push(text("Leave these settings unchanged unless troubleshooting a failed download.").size(14));
                 content=content.push(setting_row("Player client","YouTube extraction only.",selector(CLIENTS,&self.draft.client,Message::Client),muted));
-                content=content.push(checkbox("Retry with alternative clients",self.draft.alternative_clients).on_toggle(Message::Alternative));
-                content=content.push(checkbox("Detailed diagnostics (anonymous attempts only)",self.draft.diagnostics).on_toggle(Message::Diagnostics));
+                content=content.push(checkbox(self.draft.alternative_clients).label("Retry with alternative clients").on_toggle(Message::Alternative));
+                content=content.push(checkbox(self.draft.diagnostics).label("Detailed diagnostics (anonymous attempts only)").on_toggle(Message::Diagnostics));
                 content=content.push(setting_row("Video codec","Source codec preference.",selector(VC,&self.draft.video_codec,Message::VideoCodec),muted));
                 content=content.push(setting_row("Audio codec","Source codec preference.",selector(AC,&self.draft.audio_codec,Message::AudioCodec),muted));
                 content=content.push(text("Choose MKV for VP9 / Opus video. Original audio avoids conversion.").size(13).color(muted));
@@ -294,7 +295,7 @@ impl App {
         let tabs=row![fixed_action("General",Some(Message::Tab(0)),self.tab==0,125.),fixed_action("YouTube sign-in",Some(Message::Tab(1)),self.tab==1,155.),fixed_action("Advanced",Some(Message::Tab(2)),self.tab==2,125.)].spacing(8);
         let mut page=column![text("Settings").size(25),tabs,content].spacing(15);
         if !self.detail.is_empty(){page=page.push(text(&self.detail).color(muted).size(13))}
-        page.push(row![horizontal_space(),fixed_action("Cancel",Some(Message::Back),false,100.),fixed_action("Save",Some(Message::Save),true,130.)].spacing(10)).into()
+        page.push(row![space::horizontal(),fixed_action("Cancel",Some(Message::Back),false,100.),fixed_action("Save",Some(Message::Save),true,130.)].spacing(10)).into()
     }
     fn dependency_page(&self)->Element<'_,Message>{
         let mut rows=Column::new().spacing(12);
@@ -333,7 +334,7 @@ impl App {
             text("Dependency details").size(15),container(scrollable(text(self.dependency_log.iter().cloned().collect::<Vec<_>>().join("\n")).size(12)).height(150)).padding(8).style(container::rounded_box),
             text(&self.dependency_status).size(15),progress_bar(0.0..=100.0,self.dependency_progress).height(8)].spacing(12);
         if !stats.is_empty(){page=page.push(text(stats).size(13).color(self.muted()));}
-        page.push(row![fixed_action("Check again",(!self.busy()).then_some(Message::Check),true,116.),horizontal_space(),fixed_action(if self.updating(){"Updating…"}else if self.busy(){"Cancel"}else{"Back"},if self.updating(){None}else if self.busy(){Some(Message::Cancel)}else{(!first).then_some(Message::Back)},false,100.)].spacing(8)).into()
+        page.push(row![fixed_action("Check again",(!self.busy()).then_some(Message::Check),true,116.),space::horizontal(),fixed_action(if self.updating(){"Updating…"}else if self.busy(){"Cancel"}else{"Back"},if self.updating(){None}else if self.busy(){Some(Message::Cancel)}else{(!first).then_some(Message::Back)},false,100.)].spacing(8)).into()
     }
 }
 fn main()->iced::Result {
@@ -347,8 +348,10 @@ fn main()->iced::Result {
     let settings=match settings::load(){Ok(s)=>s,Err(_)=>{
         let _=rfd::MessageDialog::new().set_title("Linkdrop").set_description("Settings could not be read and no valid backup is available. The original files have been preserved. Repair or move the settings files before restarting.").show();return Ok(())
     }};
-    iced::application(concat!("Linkdrop ", env!("CARGO_PKG_VERSION")),App::update,App::view)
+    let lock=Arc::new(lock);
+    iced::application(move||(App::new(lock.clone(),settings.clone()),iced::system::theme().map(Message::SystemTheme)),App::update,App::view)
+        .title(concat!("Linkdrop ", env!("CARGO_PKG_VERSION")))
         .theme(App::theme).subscription(App::subscription)
         .window(window::Settings{size:Size::new(840.,540.),min_size:Some(Size::new(700.,480.)),exit_on_close_request:false,..Default::default()})
-        .run_with(move||(App::new(lock,settings),Task::none()))
+        .run()
 }
