@@ -22,7 +22,7 @@ const RELEASES:&str="https://github.com/divemost/divemost-linkdrop/releases";
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 enum Page { Main, Settings, Dependencies }
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Kind { Scan, Media }
+enum Kind { Scan, Media, Update }
 struct Worker { kind:Kind, rx:mpsc::Receiver<Event>, cancel:Arc<AtomicBool>, started:Instant }
 #[derive(Clone,Debug)]
 enum Message {
@@ -30,7 +30,7 @@ enum Message {
     Folder(String), Browse, PickFolder(Option<PathBuf>), Start, Cancel, ToggleDetails,
     ShowSettings, Tab(usize), Theme(String), SignIn(String), Credential(String), BrowseCredential, PickCredential(Option<PathBuf>),
     Client(String), Alternative(bool), Diagnostics(bool), VideoCodec(String), AudioCodec(String),
-    Save, Back, Inspect, Test, Dependencies, Check, ReleasePage, DependencyLink(&'static str),
+    Save, Back, Inspect, Test, Dependencies, Check, ReleasePage, DependencyLink(&'static str), UpgradeDependency(usize),
 }
 struct App {
     _lock:std::fs::File, settings:Settings, draft:Settings, page:Page, tab:usize,
@@ -80,6 +80,7 @@ impl App {
         Subscription::batch([iced::time::every(Duration::from_millis(if self.worker.is_some(){80}else{500})).map(|_|Message::Tick),window::close_requests().map(Message::CloseRequested)])
     }
     fn busy(&self)->bool{self.worker.is_some()}
+    fn updating(&self)->bool{self.worker.as_ref().is_some_and(|w|w.kind==Kind::Update)}
     fn downloading(&self)->bool{self.worker.as_ref().is_some_and(|w|w.kind==Kind::Media)}
     fn ready(&self)->bool{dependencies::tools(&self.rows).is_some()}
     fn launch(&mut self,kind:Kind,run:impl FnOnce(engine::Sender,Arc<AtomicBool>)+Send+'static){
@@ -94,6 +95,19 @@ impl App {
         if self.busy(){return}
         self.dependency_status="Checking dependencies…".into();self.dependency_progress=0.;self.dependency_detail.clear();self.dependency_log.clear();self.rows=dependencies::empty();
         self.launch(Kind::Scan,dependencies::scan);
+    }
+    fn upgrade_dependency(&mut self,index:usize){
+        if self.busy(){return}
+        let Some(tool)=self.rows.get(index)else{return};
+        let Some(package)=tool.package.clone()else{return};
+        let answer=rfd::MessageDialog::new()
+            .set_title("Update dependency")
+            .set_description(format!("Update {} using {}? The package manager may update required dependencies or request authorization. Linkdrop will wait for it to finish.",tool.name,package.manager.name()))
+            .set_buttons(rfd::MessageButtons::YesNo).show();
+        if answer!=rfd::MessageDialogResult::Yes{return}
+        self.dependency_status="Preparing package update…".into();
+        self.dependency_log.clear();self.dependency_detail.clear();self.dependency_progress=0.;
+        self.launch(Kind::Update,move|tx,_|dependencies::upgrade(tx,index,package));
     }
     fn auth(&self)->Option<Auth>{
         if self.settings.credential_path.is_empty(){return None}
@@ -121,7 +135,7 @@ impl App {
         self.settings.folder=self.folder.clone();if let Err(e)=settings::save(&self.settings){self.detail=format!("Could not save folder: {e}");}
         self.launch(Kind::Media,move|tx,flag|engine::run_batch(request,tx,flag));
     }
-    fn cancel(&mut self){if let Some(w)=&self.worker{w.cancel.store(true,Ordering::Release);if w.kind==Kind::Media{self.status="Cancelling…".into()}else{self.dependency_status="Cancelling…".into()}}}
+    fn cancel(&mut self){if self.updating(){return}if let Some(w)=&self.worker{w.cancel.store(true,Ordering::Release);if w.kind==Kind::Media{self.status="Cancelling…".into()}else{self.dependency_status="Cancelling…".into()}}}
     fn save_draft(&mut self)->bool{
         if self.draft.sign_in=="No sign-in fallback"{self.draft.credential_path.clear()}
         if self.draft.sign_in!="No sign-in fallback"&&(!PathBuf::from(&self.draft.credential_path).is_absolute()||
@@ -168,7 +182,7 @@ impl App {
     fn update(&mut self,m:Message)->Task<Message>{
         match m{
             Message::Tick=>return self.tick(),
-            Message::CloseRequested(id)=>{if self.busy(){self.close_after=Some(id);self.cancel()}else{return window::close(id)}},
+            Message::CloseRequested(id)=>{if self.busy(){self.close_after=Some(id);if self.updating(){self.dependency_detail="Linkdrop will close after the package manager finishes.".into();}else{self.cancel()}}else{return window::close(id)}},
             Message::Links(s)=>self.links=s,Message::Paste=>return clipboard::read().map(Message::Pasted),
             Message::Pasted(s)=>{if let Some(s)=s{self.links=s.trim().replace("\r\n",",").replace(['\r','\n'],",");}},
             Message::Content(s)=>{self.content=s;self.format=self.formats()[0].into();self.quality=self.qualities()[0].into();},
@@ -190,6 +204,7 @@ impl App {
             Message::Inspect=>{if self.save_draft(){self.start(Purpose::Inspect);}},Message::Test=>{if self.save_draft(){self.start(Purpose::TestSignIn);}},
             Message::Dependencies=>{self.page=Page::Dependencies;self.scan()},
             Message::Check=>self.scan(),
+            Message::UpgradeDependency(index)=>self.upgrade_dependency(index),
             Message::DependencyLink(url)=>{if let Err(e)=open::that(url){self.dependency_detail=format!("Could not open GitHub: {e}");}},
             Message::ReleasePage=>{if let Err(e)=open::that(RELEASES){self.detail=format!("Could not open GitHub: {e}");}}
         }
@@ -234,7 +249,7 @@ impl App {
         let muted=self.muted();let mut content=Column::new().spacing(10);
         match self.tab{
             0=>{
-                let dep_status=if self.busy(){"Checking dependencies…".into()}else if !self.ready(){"Required dependencies need attention".into()}else{"Required executables verified".into()};
+                let dep_status:String=if self.busy(){"Checking dependencies…".into()}else if !self.ready(){"Required dependencies need attention".into()}else{"Required executables verified".into()};
                 content=content.push(setting_row("Appearance","Choose the colour theme.",selector(THEME,&self.draft.theme,Message::Theme),muted));
                 content=content.push(setting_row("Dependencies",&dep_status,action("Manage dependencies…",(!self.busy()).then_some(Message::Dependencies),false),muted));
                 content=content.push(setting_row("Linkdrop updates",&format!("{VERSION} — Rust {} preview",if cfg!(windows){"Windows"}else if cfg!(target_os="linux"){"Linux"}else{"macOS"}),action("View GitHub releases…",Some(Message::ReleasePage),false),muted));
@@ -267,7 +282,7 @@ impl App {
     }
     fn dependency_page(&self)->Element<'_,Message>{
         let mut rows=Column::new().spacing(12);
-        for t in &self.rows{
+        for (index,t) in self.rows.iter().enumerate(){
             let url=match t.id{
                 "yt-dlp"=>"https://github.com/yt-dlp/yt-dlp",
                 "ffmpeg"=>"https://github.com/FFmpeg/FFmpeg",
@@ -279,19 +294,24 @@ impl App {
                 row![text(t.name).size(16),text(&t.version).size(12).color(self.muted())].spacing(8).align_y(iced::Alignment::Center),
                 text(&t.status).size(13).color(status_color)
             ].spacing(3).width(Length::Fill);
-            rows=rows.push(row![info,fixed_action("GitHub ↗",Some(Message::DependencyLink(url)),false,110.)].spacing(16).align_y(iced::Alignment::Center));
+            let mut controls=row![];
+            if t.package.is_some(){
+                controls=controls.push(fixed_action("Update",(!self.busy()).then_some(Message::UpgradeDependency(index)),false,90.));
+            }
+            controls=controls.push(fixed_action("GitHub ↗",Some(Message::DependencyLink(url)),false,110.));
+            rows=rows.push(row![info,controls.spacing(8)].spacing(16).align_y(iced::Alignment::Center));
         }
         let elapsed=self.worker.as_ref().map(|w|w.started.elapsed().as_secs());
         let stats=match elapsed{Some(v)=>format!("{}{}Elapsed {:02}:{:02}",self.dependency_detail,if self.dependency_detail.is_empty(){""}else{" · "},v/60,v%60),None=>self.dependency_detail.clone()};
         let first=!self.settings.setup_complete;
-        let instructions=if cfg!(windows){"Install or update the required tools with WinGet or another trusted source, then check again."}else if cfg!(target_os="macos"){"Use Homebrew or install the tools manually, then check again."}else{"Use your distribution’s packages or the official downloads, then check again."};
+        let instructions=if cfg!(windows){"WinGet packages can be updated here when ownership is verified."}else{"Homebrew packages can be updated here when ownership is verified."};
         let mut page=column![text(if first{"Dependency setup"}else{"Manage dependencies"}).size(25),
-            text("Linkdrop reuses existing installations. You are responsible for installing and updating yt-dlp, FFmpeg (including FFprobe) and Deno.").size(13).color(self.muted()),
+            text("Linkdrop reuses installed yt-dlp, FFmpeg (including FFprobe) and Deno. Install missing tools yourself. Other installations are updated manually.").size(13).color(self.muted()),
             text(instructions).size(13).color(self.muted()),rows,
             text("Dependency details").size(15),container(scrollable(text(self.dependency_log.iter().cloned().collect::<Vec<_>>().join("\n")).size(12)).height(150)).padding(8).style(container::rounded_box),
             text(&self.dependency_status).size(15),progress_bar(0.0..=100.0,self.dependency_progress).height(8)].spacing(12);
         if !stats.is_empty(){page=page.push(text(stats).size(13).color(self.muted()));}
-        page.push(row![fixed_action("Check again",(!self.busy()).then_some(Message::Check),true,116.),horizontal_space(),fixed_action(if self.busy(){"Cancel"}else{"Back"},if self.busy(){Some(Message::Cancel)}else{(!first).then_some(Message::Back)},false,100.)].spacing(8)).into()
+        page.push(row![fixed_action("Check again",(!self.busy()).then_some(Message::Check),true,116.),horizontal_space(),fixed_action(if self.updating(){"Updating…"}else if self.busy(){"Cancel"}else{"Back"},if self.updating(){None}else if self.busy(){Some(Message::Cancel)}else{(!first).then_some(Message::Back)},false,100.)].spacing(8)).into()
     }
 }
 fn main()->iced::Result {
