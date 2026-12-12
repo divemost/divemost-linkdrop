@@ -7,7 +7,7 @@ use iced::widget::{
     button, checkbox, column, container, image, pick_list, progress_bar, row, scrollable, space,
     text, text_input, Column,
 };
-use iced::{Color, Element, Length};
+use iced::{Border, Color, Element, Length, Theme};
 use std::collections::VecDeque;
 
 const GEAR_DARK: &[u8] = include_bytes!("../assets/gear-dark.png");
@@ -47,19 +47,126 @@ fn selector<'a>(
         .into()
 }
 
+// Match the original WinForms UiTheme and RoundedButton states.
+fn dark_theme(theme: &Theme) -> bool {
+    theme.palette().background == rgb(0x161c1e)
+}
+
+fn button_style(theme: &Theme, status: button::Status, primary: bool) -> button::Style {
+    use button::Status::{Active, Disabled, Hovered, Pressed};
+    let dark = dark_theme(theme);
+    let [surface, ink, outline, hover, track, disabled, disabled_ink] = if dark {
+        [0x20282b, 0xebf2f1, 0x667b7c, 0x2f4142, 0x354244, 0x1e2628, 0x9caeaf]
+    } else {
+        [0xffffff, 0x19292b, 0x849997, 0xe3f1ed, 0xdae7e4, 0xe8efed, 0x546567]
+    };
+    let accent = if dark { 0x60d8c5 } else { 0x00645b };
+    let primary_ink = if dark { 0x0d2824 } else { 0xffffff };
+    let (fill, foreground, border) = match status {
+        Disabled => (disabled, disabled_ink, outline),
+        Active | Hovered | Pressed if primary => {
+            let (hover_fill, pressed_fill) = if dark {
+                (0x7ee8d7, 0x46c2ae)
+            } else {
+                (0x00544c, 0x004c45)
+            };
+            let fill = match status {
+                Hovered => hover_fill,
+                Pressed => pressed_fill,
+                _ => accent,
+            };
+            (fill, primary_ink, fill)
+        }
+        Hovered => (hover, ink, outline),
+        Pressed => (track, ink, outline),
+        Active => (surface, ink, outline),
+    };
+    button::Style {
+        background: Some(rgb(fill).into()),
+        text_color: rgb(foreground),
+        border: Border {
+            color: rgb(border),
+            width: 1.0,
+            radius: 6.0.into(),
+        },
+        ..button::Style::default()
+    }
+}
+
 fn action<'a>(label: &str, message: Option<Message>, primary: bool) -> Element<'a, Message> {
-    let control = button(text(label.to_owned()).align_x(Horizontal::Center))
-        .width(Length::Fill)
-        .padding([9, 12])
-        .style(if primary {
-            button::primary
-        } else {
-            button::secondary
-        });
+    let control = button(
+        text(label.to_owned())
+            .size(15)
+            .width(Length::Fill)
+            .align_x(Horizontal::Center),
+    )
+    .width(Length::Fill)
+    .padding([9, 10])
+    .style(move |theme, status| button_style(theme, status, primary));
     match message {
         Some(message) => control.on_press(message).into(),
         None => control.into(),
     }
+}
+
+fn section_action<'a>(
+    label: &str,
+    message: Message,
+    selected: bool,
+    width: f32,
+) -> Element<'a, Message> {
+    let control = button(
+        text(label.to_owned())
+            .size(15)
+            .width(Length::Fill)
+            .align_x(Horizontal::Center),
+    )
+    .width(Length::Fill)
+    .padding([9, 8])
+    .on_press(message)
+    .style(move |theme: &Theme, status| {
+        let dark = dark_theme(theme);
+        let (surface, hover, track) = if dark {
+            (0x161c1e, 0x2f4142, 0x354244)
+        } else {
+            (0xf6f9f8, 0xe3f1ed, 0xdae7e4)
+        };
+        let fill = match status {
+            button::Status::Hovered => hover,
+            button::Status::Pressed => track,
+            _ => surface,
+        };
+        let ink = if selected {
+            if dark { 0xebf2f1 } else { 0x19292b }
+        } else if dark {
+            0xbecdcd
+        } else {
+            0x455759
+        };
+        button::Style {
+            background: Some(rgb(fill).into()),
+            text_color: rgb(ink),
+            ..button::Style::default()
+        }
+    });
+    let indicator = container(space::horizontal())
+        .width(Length::Fill)
+        .height(2)
+        .style(move |theme: &Theme| {
+            let dark = dark_theme(theme);
+            let fill = if selected {
+                if dark { 0x70decd } else { 0x00645b }
+            } else if dark {
+                0x354244
+            } else {
+                0xdae7e4
+            };
+            container::Style {
+                background: Some(rgb(fill).into()),
+                ..container::Style::default()
+            }
+        });
+    column![control, indicator].width(width).into()
 }
 
 fn fixed_action<'a>(
@@ -146,7 +253,9 @@ impl App {
         }))
         .width(20)
         .height(20);
-        let gear_btn = button(icon).padding(7).style(button::secondary);
+        let gear_btn = button(icon)
+            .padding(7)
+            .style(|theme, status| button_style(theme, status, false));
         let gear_btn = if busy {
             gear_btn
         } else {
@@ -381,14 +490,9 @@ impl App {
             }
         }
         let tabs = row![
-            fixed_action("General", Some(Message::Tab(0)), self.tab == 0, 125.),
-            fixed_action(
-                "YouTube sign-in",
-                Some(Message::Tab(1)),
-                self.tab == 1,
-                155.
-            ),
-            fixed_action("Advanced", Some(Message::Tab(2)), self.tab == 2, 125.)
+            section_action("General", Message::Tab(0), self.tab == 0, 125.),
+            section_action("YouTube sign-in", Message::Tab(1), self.tab == 1, 155.),
+            section_action("Advanced", Message::Tab(2), self.tab == 2, 125.)
         ]
         .spacing(8);
         let mut page = column![text("Settings").size(25), tabs, content].spacing(15);
