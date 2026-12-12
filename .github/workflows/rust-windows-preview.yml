@@ -1,0 +1,50 @@
+name: Rust Windows test package
+on:
+  push:
+    branches: ['review/rust-windows-preview']
+    paths: ['.github/workflows/rust-windows-preview.yml']
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt
+      - run: cargo +1.100.1 fmt --manifest-path rust/Cargo.toml --all -- --check
+      - name: Test Windows workspace
+        run: cargo +1.100.1 test --locked --manifest-path rust/Cargo.toml --workspace
+      - name: Build Windows desktop
+        run: cargo +1.100.1 build --locked --release --manifest-path rust/Cargo.toml -p linkdrop-desktop
+      - name: Prepare and verify unsigned Windows test package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path dist,stage,verify | Out-Null
+          Copy-Item rust/target/release/Linkdrop.exe,rust/README.md,LICENSE,THIRD-PARTY-NOTICES.md -Destination stage/
+          @'
+          LinkDrop 0.25.0-alpha.1 — Windows x64 test build
+          Unsigned experimental build for manual testing. Not a public release.
+          Run Linkdrop.exe as a normal user. Existing WinForms settings remain separate.
+          Install only missing media tools using the instructions in README.md.
+          Approved executables will be checked before use.
+          Report any unexpected warning or download failure before distribution.
+          Application source: https://github.com/divemost/divemost-linkdrop/tree/2fd1fe9600728dbc57c04eec9d10daf6047d5320
+          '@ | Set-Content -Encoding utf8 stage/TEST-BUILD.txt
+          $name = 'Linkdrop-0.25.0-alpha.1-Rust-Windows-x64-test.zip'
+          Compress-Archive -Path stage/* -DestinationPath "dist/$name"
+          Expand-Archive -Path "dist/$name" -DestinationPath verify
+          if ((Get-FileHash stage/Linkdrop.exe).Hash -ne (Get-FileHash verify/Linkdrop.exe).Hash) { throw 'Packaged executable differs from build' }
+          $hash = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $name" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
+          Copy-Item rust/Cargo.lock dist/Cargo.lock
+          "Application source: 2fd1fe9600728dbc57c04eec9d10daf6047d5320" | Set-Content -Encoding ascii dist/SOURCE.txt
+          "Build workflow commit: $env:GITHUB_SHA" | Add-Content -Encoding ascii dist/SOURCE.txt
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rust-windows-x64-test
+          path: dist/
+          if-no-files-found: error
