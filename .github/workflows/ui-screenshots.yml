@@ -1,0 +1,47 @@
+name: Rust UI screenshots
+on:
+  push:
+    branches: ['review/rust-ui-screenshots']
+    paths: ['.github/workflows/ui-screenshots.yml']
+permissions:
+  contents: read
+jobs:
+  screenshots:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Install build and display dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libgtk-3-dev libdbus-1-dev libudev-dev xvfb xauth xdotool openbox imagemagick dbus-x11 fonts-dejavu-core ffmpeg python3-venv
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Build exact desktop source and test fixture helper
+        run: |
+          cargo +1.100.1 build --locked --manifest-path rust/Cargo.toml -p linkdrop-desktop
+          cargo +1.100.1 build --locked --manifest-path rust/Cargo.toml -p linkdrop-core --example approve_ci_fixture
+      - name: Install test dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/linkdrop-venv"
+          "$RUNNER_TEMP/linkdrop-venv/bin/pip" install 'yt-dlp==2026.12.6'
+          echo "$RUNNER_TEMP/linkdrop-venv/bin" >> "$GITHUB_PATH"
+          if ! command -v deno >/dev/null 2>&1; then
+            npm install --prefix "$RUNNER_TEMP/linkdrop-deno" 'deno@2.9.9'
+            echo "$RUNNER_TEMP/linkdrop-deno/node_modules/.bin" >> "$GITHUB_PATH"
+          fi
+      - name: Capture actual application in light and dark themes
+        run: |
+          mkdir -p ui-evidence
+          xvfb-run -a -s '-screen 0 1280x900x24 -dpi 96' dbus-run-session -- bash -c '
+            openbox > ui-evidence/window-manager.log 2>&1 &
+            sleep 2
+            python3 -u rust/tests/linux_gui_smoke.py rust/target/debug/Linkdrop ui-evidence rust/target/debug/examples/approve_ci_fixture
+          ' 2>&1 | tee ui-evidence/smoke.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: actual-rust-ui-screenshots
+          path: ui-evidence/
+          if-no-files-found: warn
