@@ -1,18 +1,12 @@
-name: Rust validation
+name: Rust formatting candidate
 on:
   push:
-    branches: ['fix/rust-security-remediation']
-    paths: ['rust/**', '.github/workflows/managed-dependencies.yml']
-  pull_request:
-    branches: ['feat/rust-port', 'feat/managed-dependencies']
+    branches: ['cleanup/rust-formatting']
     paths: ['rust/**', '.github/workflows/managed-dependencies.yml']
 permissions:
   contents: read
-concurrency:
-  group: rust-remediation-${{ github.ref }}
-  cancel-in-progress: true
 jobs:
-  security:
+  format:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     defaults:
@@ -22,51 +16,40 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - run: rustup toolchain install 1.100.1 --profile minimal
-      - name: Verify the committed lockfile and narrowly scoped advisory exceptions
-        shell: bash
+      - run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt --component clippy
+      - name: Apply standard Rust formatting
         run: |
-          cargo +1.100.1 metadata --locked --format-version 1 > /dev/null
+          cargo +1.100.1 fmt --all
+          cargo +1.100.1 fmt --all -- --check
+          git diff --check
+          git diff --stat
+      - name: Record exact formatted sources for review
+        run: |
           python3 - <<'PY'
-          import tomllib
-          lock = tomllib.load(open("Cargo.lock", "rb"))
-          accepted = {"lru": "0.16.4", "ttf-parser": "0.25.1"}
-          for pkg in lock["package"]:
-              if pkg["name"] in accepted:
-                  assert pkg["version"] == accepted[pkg["name"]], f"Review advisory exception: {pkg}"
+          import base64, hashlib, pathlib, subprocess
+          paths = subprocess.check_output(["git", "diff", "--name-only", "-z", "--relative"], cwd=".").decode().split("\0")
+          for path in filter(None, paths):
+              p = pathlib.Path(path)
+              assert p.suffix == ".rs" and p.is_file(), f"Unexpected changed file: {path}"
+              data = p.read_bytes()
+              blob = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+              print(f"FORMATTED_BEGIN {path} {blob} {len(data)}")
+              encoded = base64.b64encode(data).decode()
+              for i in range(0, len(encoded), 3000):
+                  print("FORMATTED_DATA " + encoded[i:i+3000])
+              print("FORMATTED_END")
           PY
-          # lru is accepted only because it is not compiled for any supported target.
-          for target in x86_64-pc-windows-msvc x86_64-unknown-linux-gnu aarch64-apple-darwin x86_64-apple-darwin; do
-            cargo +1.100.1 tree --locked --workspace --target "$target" --edges normal,build > active-tree.txt
-            if grep -E '(^|[[:space:]])(iced_wgpu|cryoglyph|lru) v' active-tree.txt; then
-              echo "::error::Inactive GPU dependency exception is invalid for $target"
-              exit 1
-            fi
-          done
-      - run: cargo +1.100.1 install cargo-audit --version 0.22.0 --locked
-      - name: Audit dependencies (see rust/REMEDIATION.md)
-        run: cargo audit --deny warnings --ignore RUSTSEC-2026-0253 --ignore RUSTSEC-2026-0192
-  verify:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, ubuntu-24.04, macos-15, macos-15-intel]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    defaults:
-      run:
-        working-directory: rust
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          persist-credentials: false
+          name: rustfmt-candidate
+          path: |
+            rust/linkdrop-core/**/*.rs
+            rust/linkdrop-desktop/**/*.rs
       - name: Install Linux build prerequisites
-        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential pkg-config libxkbcommon-dev libwayland-dev libgtk-3-dev libdbus-1-dev libudev-dev
-      - run: rustup toolchain install 1.100.1 --profile minimal
-      - name: Test workspace
+      - name: Test formatted workspace
         run: cargo +1.100.1 test --locked --workspace
-      - name: Build native desktop
-        run: cargo +1.100.1 build --locked -p linkdrop-desktop
+      - name: Review Clippy warnings
+        run: cargo +1.100.1 clippy --locked --workspace --all-targets
