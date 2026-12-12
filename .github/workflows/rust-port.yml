@@ -16,25 +16,28 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-      - run: rustc --version
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal
       - name: Test core
-        run: cargo test --manifest-path rust/linkdrop-core/Cargo.toml
+        run: cargo +1.100.1 test --locked --manifest-path rust/Cargo.toml --workspace
       - name: Build Windows desktop
-        run: cargo build --release --manifest-path rust/linkdrop-desktop/Cargo.toml
+        run: cargo +1.100.1 build --locked --release --manifest-path rust/Cargo.toml -p linkdrop-desktop
       - name: Package
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Path dist | Out-Null
-          Compress-Archive -Path rust/linkdrop-desktop/target/release/Linkdrop.exe,rust/README.md,LICENSE,THIRD-PARTY-NOTICES.md -DestinationPath dist/Linkdrop-0.25.0-alpha.1-Rust-Windows-x64.zip
+          Compress-Archive -Path rust/target/release/Linkdrop.exe,rust/README.md,LICENSE,THIRD-PARTY-NOTICES.md -DestinationPath dist/Linkdrop-0.25.0-alpha.1-Rust-Windows-x64.zip
           $hash = (Get-FileHash dist/Linkdrop-0.25.0-alpha.1-Rust-Windows-x64.zip -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  Linkdrop-0.25.0-alpha.1-Rust-Windows-x64.zip" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
-          Copy-Item rust/linkdrop-desktop/Cargo.lock dist/Cargo.lock
+          Copy-Item rust/Cargo.lock dist/Cargo.lock
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: rust-windows-alpha
           path: dist/
   release:
-    if: github.repository == 'divemost/divemost-linkdrop' && github.ref == 'refs/heads/feat/rust-port' && github.event_name == 'workflow_dispatch' && inputs.publish_alpha
+    # Release freeze: restore only after signed provenance and protected approval gates.
+    if: ${{ false }}
     needs: build
     runs-on: ubuntu-latest
     permissions:

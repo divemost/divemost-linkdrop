@@ -11,9 +11,21 @@ url = "2.5"
 tempfile = "3.15"
 
 directories = "6"
+rusqlite = { version = "0.41.1", default-features = false, features = ["bundled"] }
+# RUSTSEC-2026-0459: do not resolve a vulnerable bundled SQLite.
+libsqlite3-sys = { version = "0.39.1", features = ["bundled"] }
+sha2 = "0.10"
 
 [target.'cfg(windows)'.dependencies]
 winreg = "0.55"
+windows = { version = "0.62", default-features = false, features = ["Win32_System_Threading"] }
+process-wrap = { version = "=9.1.1", default-features = false, features = ["std", "creation-flags", "job-object"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[[test]]
+name = "process_tree"
+path = "tests/process_tree.rs"
+harness = false

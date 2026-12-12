@@ -38,10 +38,12 @@ jobs:
           sw_vers
           rustc --version
           xcodebuild -version
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.100.1 --profile minimal
       - name: Test core and native Unix process lifecycle
-        run: cargo test --manifest-path rust/linkdrop-core/Cargo.toml
+        run: cargo +1.100.1 test --locked --manifest-path rust/Cargo.toml --workspace
       - name: Build native Iced desktop
-        run: cargo build --release --manifest-path rust/linkdrop-desktop/Cargo.toml
+        run: cargo +1.100.1 build --locked --release --manifest-path rust/Cargo.toml -p linkdrop-desktop
       - name: Package native app and validate signature and architecture
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}
@@ -51,7 +53,7 @@ jobs:
             cd macos-dist
             shasum -a 256 ./*.zip > SHA256SUMS.txt
           )
-          cp rust/linkdrop-desktop/Cargo.lock macos-dist/
+          cp rust/Cargo.lock macos-dist/
           {
             sw_vers
             file macos-dist/Linkdrop.app/Contents/MacOS/Linkdrop

@@ -27,3 +27,9 @@ browser-preference.txt
 setup-v1.complete
 .vs/
 .idea/
+
+# Rust workspace build output
+/rust/target/
+/rust-target/
+/rust/linkdrop-core/target/
+/rust/linkdrop-desktop/target/

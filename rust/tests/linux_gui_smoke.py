@@ -21,6 +21,7 @@ import time
 
 binary = Path(sys.argv[1]).resolve()
 evidence = Path(sys.argv[2]).resolve()
+approval_fixture = Path(sys.argv[3]).resolve()
 evidence.mkdir(parents=True, exist_ok=True)
 
 def cmd(*args, **kwargs):
@@ -106,6 +107,13 @@ with tempfile.TemporaryDirectory(prefix="linkdrop-linux-test-") as directory:
                XDG_CACHE_HOME=str(root / "cache"), XDG_RUNTIME_DIR=str(root / "runtime"),
                XDG_SESSION_TYPE="x11", ICED_BACKEND="tiny-skia", RUST_BACKTRACE="1")
     env.pop("WAYLAND_DISPLAY", None)
+    # The test owns this isolated data directory. Explicitly approve only its
+    # actual runner-installed executables, not arbitrary candidates. The
+    # production UI still requires explicit approval for new files.
+    selected = [shutil.which(name) for name in ("yt-dlp", "ffmpeg", "ffprobe", "deno")]
+    if not all(selected):
+        raise RuntimeError("Required CI fixture tools unavailable")
+    subprocess.run([str(approval_fixture), *selected], env=env, check=True)
     # Generate the media independently of Linkdrop, with both audio and video.
     cmd("ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
         "-f", "lavfi", "-i", "testsrc2=size=160x96:rate=12",
