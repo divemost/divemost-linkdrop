@@ -56,9 +56,13 @@ fn button_style(theme: &Theme, status: button::Status, primary: bool) -> button:
     use button::Status::{Active, Disabled, Hovered, Pressed};
     let dark = dark_theme(theme);
     let [surface, ink, outline, hover, track, disabled, disabled_ink] = if dark {
-        [0x20282b, 0xebf2f1, 0x667b7c, 0x2f4142, 0x354244, 0x1e2628, 0x9caeaf]
+        [
+            0x20282b, 0xebf2f1, 0x667b7c, 0x2f4142, 0x354244, 0x1e2628, 0x9caeaf,
+        ]
     } else {
-        [0xffffff, 0x19292b, 0x849997, 0xe3f1ed, 0xdae7e4, 0xe8efed, 0x546567]
+        [
+            0xffffff, 0x19292b, 0x849997, 0xe3f1ed, 0xdae7e4, 0xe8efed, 0x546567,
+        ]
     };
     let accent = if dark { 0x60d8c5 } else { 0x00645b };
     let primary_ink = if dark { 0x0d2824 } else { 0xffffff };
@@ -137,7 +141,11 @@ fn section_action<'a>(
             _ => surface,
         };
         let ink = if selected {
-            if dark { 0xebf2f1 } else { 0x19292b }
+            if dark {
+                0xebf2f1
+            } else {
+                0x19292b
+            }
         } else if dark {
             0xbecdcd
         } else {
@@ -155,7 +163,11 @@ fn section_action<'a>(
         .style(move |theme: &Theme| {
             let dark = dark_theme(theme);
             let fill = if selected {
-                if dark { 0x70decd } else { 0x00645b }
+                if dark {
+                    0x70decd
+                } else {
+                    0x00645b
+                }
             } else if dark {
                 0x354244
             } else {
