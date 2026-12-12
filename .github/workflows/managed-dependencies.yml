@@ -20,6 +20,7 @@ jobs:
       - name: Apply standard Rust formatting
         run: |
           cargo +1.100.1 fmt --all
+          cargo +1.100.1 fmt --all
           cargo +1.100.1 fmt --all -- --check
           git diff --check
           git diff --stat
