@@ -24,11 +24,18 @@ fn decode(value: &Variant<'_>) -> Option<bool> {
 
 async fn read() -> Option<bool> {
     let connection = zbus::Connection::session().await.ok()?;
-    let result = connection.call_method(Some(DEST), PATH, Some(INTERFACE), "ReadOne", &KEY).await;
+    let result = connection
+        .call_method(Some(DEST), PATH, Some(INTERFACE), "ReadOne", &KEY)
+        .await;
     let message = match result {
         Ok(message) => message,
-        Err(zbus::Error::MethodError(name, _, _)) if name.as_str() == "org.freedesktop.DBus.Error.UnknownMethod" => {
-            connection.call_method(Some(DEST), PATH, Some(INTERFACE), "Read", &KEY).await.ok()?
+        Err(zbus::Error::MethodError(name, _, _))
+            if name.as_str() == "org.freedesktop.DBus.Error.UnknownMethod" =>
+        {
+            connection
+                .call_method(Some(DEST), PATH, Some(INTERFACE), "Read", &KEY)
+                .await
+                .ok()?
         }
         Err(_) => return None,
     };
@@ -39,7 +46,10 @@ async fn read() -> Option<bool> {
 
 pub async fn query() -> Option<bool> {
     // Include connection setup and the fallback in the deadline.
-    tokio::time::timeout(Duration::from_secs(3), read()).await.ok().flatten()
+    tokio::time::timeout(Duration::from_secs(3), read())
+        .await
+        .ok()
+        .flatten()
 }
 
 #[cfg(test)]
@@ -52,8 +62,19 @@ mod tests {
         assert_eq!(decode(&Variant::U32(2)), Some(false));
         assert_eq!(decode(&Variant::U32(3)), None);
         assert_eq!(decode(&Variant::Bool(true)), None);
-        assert_eq!(decode(&Variant::Variant(Box::new(Variant::U32(1)))), Some(true));
-        assert_eq!(decode(&Variant::Variant(Box::new(Variant::U32(2)))), Some(false));
-        assert_eq!(decode(&Variant::Variant(Box::new(Variant::Variant(Box::new(Variant::U32(1)))))), None);
+        assert_eq!(
+            decode(&Variant::Variant(Box::new(Variant::U32(1)))),
+            Some(true)
+        );
+        assert_eq!(
+            decode(&Variant::Variant(Box::new(Variant::U32(2)))),
+            Some(false)
+        );
+        assert_eq!(
+            decode(&Variant::Variant(Box::new(Variant::Variant(Box::new(
+                Variant::U32(1)
+            ))))),
+            None
+        );
     }
 }

@@ -1,30 +1,63 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#![cfg_attr(all(windows,not(debug_assertions)),windows_subsystem="windows")]
-mod settings;
-mod views;
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #[cfg(target_os = "linux")]
 mod linux_theme;
-use iced::{clipboard, theme, window, Color, Size, Subscription, Task, Theme};
+mod settings;
+mod views;
 use iced::widget::image;
-use linkdrop_core::{Batch,engine::{self,AudioCodec,Auth,Content,Event,Format,Media,Purpose,Request,VideoCodec},dependencies::{self,ToolStatus}};
-use std::{collections::VecDeque,path::PathBuf,sync::{atomic::{AtomicBool,Ordering},mpsc,Arc},thread,time::{Duration,Instant}};
+use iced::{clipboard, theme, window, Color, Size, Subscription, Task, Theme};
+use linkdrop_core::{
+    dependencies::{self, ToolStatus},
+    engine::{self, AudioCodec, Auth, Content, Event, Format, Media, Purpose, Request, VideoCodec},
+    Batch,
+};
 use settings::Settings;
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
 
 // Original settings artwork, embedded at compile time.
 
-
-const CONTENT:&[&str]=&["Video + audio","Video only","Audio only"];
-const VIDEO:&[&str]=&["MP4","MKV"];
-const AUDIO:&[&str]=&["MP3","M4A","Opus","FLAC","WAV","Original audio"];
-const RESOLUTION:&[&str]=&["Best available","2160p (4K)","1440p","1080p","720p","480p","360p"];
-const BITRATE:&[&str]=&["Best (variable)","320 kbps","192 kbps","128 kbps"];
-const RELEASES:&str="https://github.com/divemost/divemost-linkdrop/releases";
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Page { Main, Settings, Dependencies }
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Kind { Scan, Media, Update }
-struct Worker { kind:Kind, rx:mpsc::Receiver<Event>, cancel:Arc<AtomicBool>, started:Instant }
-#[derive(Clone,Debug)]
+const CONTENT: &[&str] = &["Video + audio", "Video only", "Audio only"];
+const VIDEO: &[&str] = &["MP4", "MKV"];
+const AUDIO: &[&str] = &["MP3", "M4A", "Opus", "FLAC", "WAV", "Original audio"];
+const RESOLUTION: &[&str] = &[
+    "Best available",
+    "2160p (4K)",
+    "1440p",
+    "1080p",
+    "720p",
+    "480p",
+    "360p",
+];
+const BITRATE: &[&str] = &["Best (variable)", "320 kbps", "192 kbps", "128 kbps"];
+const RELEASES: &str = "https://github.com/divemost/divemost-linkdrop/releases";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Main,
+    Settings,
+    Dependencies,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Scan,
+    Media,
+    Update,
+}
+struct Worker {
+    kind: Kind,
+    rx: mpsc::Receiver<Event>,
+    cancel: Arc<AtomicBool>,
+    started: Instant,
+}
+#[derive(Clone, Debug)]
 enum Message {
     Tick,
     #[cfg(not(target_os = "linux"))]
@@ -33,102 +66,257 @@ enum Message {
     PollSystemTheme,
     #[cfg(target_os = "linux")]
     LinuxSystemTheme(Option<bool>),
-    CloseRequested(window::Id), Links(String), Paste, Pasted(Option<String>), Content(String), Format(String), Quality(String),
-    Folder(String), Browse, PickFolder(Option<PathBuf>), Start, Cancel, ToggleDetails,
-    ShowSettings, Tab(usize), Theme(String), SignIn(String), Credential(String), BrowseCredential, PickCredential(Option<PathBuf>),
-    Client(String), Alternative(bool), Diagnostics(bool), VideoCodec(String), AudioCodec(String),
-    Save, Back, Inspect, Test, Dependencies, Check, ReleasePage, DependencyLink(&'static str), UpgradeDependency(usize), ApproveDependency(usize), ApproveManager,
+    CloseRequested(window::Id),
+    Links(String),
+    Paste,
+    Pasted(Option<String>),
+    Content(String),
+    Format(String),
+    Quality(String),
+    Folder(String),
+    Browse,
+    PickFolder(Option<PathBuf>),
+    Start,
+    Cancel,
+    ToggleDetails,
+    ShowSettings,
+    Tab(usize),
+    Theme(String),
+    SignIn(String),
+    Credential(String),
+    BrowseCredential,
+    PickCredential(Option<PathBuf>),
+    Client(String),
+    Alternative(bool),
+    Diagnostics(bool),
+    VideoCodec(String),
+    AudioCodec(String),
+    Save,
+    Back,
+    Inspect,
+    Test,
+    Dependencies,
+    Check,
+    ReleasePage,
+    DependencyLink(&'static str),
+    UpgradeDependency(usize),
+    ApproveDependency(usize),
+    ApproveManager,
 }
 struct App {
-    _lock:Arc<std::fs::File>, settings:Settings, draft:Settings, page:Page, tab:usize,
-    links:String, content:String, format:String, quality:String, folder:String,
-    rows:Vec<ToolStatus>, worker:Option<Worker>, details:bool, log:VecDeque<String>,
-    status:String, detail:String, progress:f32, dependency_log:VecDeque<String>, dependency_status:String,
-    dependency_detail:String, dependency_progress:f32, close_after:Option<window::Id>, system_dark:bool,
-    logo:image::Handle, manager_approval:Option<linkdrop_core::trust::Identity>,
+    _lock: Arc<std::fs::File>,
+    settings: Settings,
+    draft: Settings,
+    page: Page,
+    tab: usize,
+    links: String,
+    content: String,
+    format: String,
+    quality: String,
+    folder: String,
+    rows: Vec<ToolStatus>,
+    worker: Option<Worker>,
+    details: bool,
+    log: VecDeque<String>,
+    status: String,
+    detail: String,
+    progress: f32,
+    dependency_log: VecDeque<String>,
+    dependency_status: String,
+    dependency_detail: String,
+    dependency_progress: f32,
+    close_after: Option<window::Id>,
+    system_dark: bool,
+    logo: image::Handle,
+    manager_approval: Option<linkdrop_core::trust::Identity>,
     #[cfg(target_os = "linux")]
-    theme_query_pending:bool,
+    theme_query_pending: bool,
 }
 fn rgb(hex: u32) -> Color {
     Color::from_rgb8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
 impl App {
-    fn new(lock:Arc<std::fs::File>,settings:Settings)->Self{
-        let first=!settings.setup_complete;
-        let mut a=Self{_lock:lock,folder:settings.folder.clone(),draft:settings.clone(),settings,page:if first{Page::Dependencies}else{Page::Main},tab:0,
-            links:String::new(),content:CONTENT[0].into(),format:VIDEO[0].into(),quality:RESOLUTION[0].into(),rows:dependencies::empty(),worker:None,details:false,
-            log:VecDeque::new(),status:"Checking required tools…".into(),detail:String::new(),progress:0.,dependency_log:VecDeque::new(),dependency_status:"Checking dependencies…".into(),dependency_detail:String::new(),dependency_progress:0.,close_after:None,
-            manager_approval:None,system_dark:false,
+    fn new(lock: Arc<std::fs::File>, settings: Settings) -> Self {
+        let first = !settings.setup_complete;
+        let mut a = Self {
+            _lock: lock,
+            folder: settings.folder.clone(),
+            draft: settings.clone(),
+            settings,
+            page: if first {
+                Page::Dependencies
+            } else {
+                Page::Main
+            },
+            tab: 0,
+            links: String::new(),
+            content: CONTENT[0].into(),
+            format: VIDEO[0].into(),
+            quality: RESOLUTION[0].into(),
+            rows: dependencies::empty(),
+            worker: None,
+            details: false,
+            log: VecDeque::new(),
+            status: "Checking required tools…".into(),
+            detail: String::new(),
+            progress: 0.,
+            dependency_log: VecDeque::new(),
+            dependency_status: "Checking dependencies…".into(),
+            dependency_detail: String::new(),
+            dependency_progress: 0.,
+            close_after: None,
+            manager_approval: None,
+            system_dark: false,
             #[cfg(target_os = "linux")]
-            theme_query_pending:false,
-            logo:image::Handle::from_bytes(include_bytes!("../../../Linkdrop.png").as_slice())};
-        a.scan();a
+            theme_query_pending: false,
+            logo: image::Handle::from_bytes(include_bytes!("../../../Linkdrop.png").as_slice()),
+        };
+        a.scan();
+        a
     }
-    fn dark(&self)->bool{match self.settings.theme.as_str(){"Light"=>false,"Dark"=>true,_=>self.system_dark}}
-    fn muted(&self)->Color{rgb(if self.dark(){0xbecece}else{0x455759})}
-    fn theme(&self)->Theme{
-        let dark=self.dark();
-        Theme::custom("Linkdrop",theme::Palette{background:rgb(if dark{0x161c1e}else{0xf6f9f8}),text:rgb(if dark{0xebf2f1}else{0x19292b}),primary:rgb(if dark{0x60d8c5}else{0x00645b}),success:rgb(if dark{0x60d8c5}else{0x00645b}),warning:rgb(if dark{0xe5bc72}else{0x805800}),danger:rgb(if dark{0xff9f9f}else{0xb42318})})
+    fn dark(&self) -> bool {
+        match self.settings.theme.as_str() {
+            "Light" => false,
+            "Dark" => true,
+            _ => self.system_dark,
+        }
     }
-    fn subscription(&self)->Subscription<Message>{
-        let mut subscriptions=vec![iced::time::every(Duration::from_millis(if self.worker.is_some(){80}else{500})).map(|_|Message::Tick),window::close_requests().map(Message::CloseRequested)];
+    fn muted(&self) -> Color {
+        rgb(if self.dark() { 0xbecece } else { 0x455759 })
+    }
+    fn theme(&self) -> Theme {
+        let dark = self.dark();
+        Theme::custom(
+            "Linkdrop",
+            theme::Palette {
+                background: rgb(if dark { 0x161c1e } else { 0xf6f9f8 }),
+                text: rgb(if dark { 0xebf2f1 } else { 0x19292b }),
+                primary: rgb(if dark { 0x60d8c5 } else { 0x00645b }),
+                success: rgb(if dark { 0x60d8c5 } else { 0x00645b }),
+                warning: rgb(if dark { 0xe5bc72 } else { 0x805800 }),
+                danger: rgb(if dark { 0xff9f9f } else { 0xb42318 }),
+            },
+        )
+    }
+    fn subscription(&self) -> Subscription<Message> {
+        let mut subscriptions = vec![
+            iced::time::every(Duration::from_millis(if self.worker.is_some() {
+                80
+            } else {
+                500
+            }))
+            .map(|_| Message::Tick),
+            window::close_requests().map(Message::CloseRequested),
+        ];
         #[cfg(not(target_os = "linux"))]
         subscriptions.push(iced::system::theme_changes().map(Message::SystemTheme));
         #[cfg(target_os = "linux")]
-        if self.settings.theme=="System"{
-            subscriptions.push(iced::time::every(Duration::from_secs(5)).map(|_|Message::PollSystemTheme));
+        if self.settings.theme == "System" {
+            subscriptions
+                .push(iced::time::every(Duration::from_secs(5)).map(|_| Message::PollSystemTheme));
         }
         Subscription::batch(subscriptions)
     }
-    fn initial_theme(&mut self)->Task<Message>{
+    fn initial_theme(&mut self) -> Task<Message> {
         #[cfg(not(target_os = "linux"))]
-        {iced::system::theme().map(Message::SystemTheme)}
+        {
+            iced::system::theme().map(Message::SystemTheme)
+        }
         #[cfg(target_os = "linux")]
-        {self.poll_linux_theme()}
+        {
+            self.poll_linux_theme()
+        }
     }
     #[cfg(target_os = "linux")]
-    fn poll_linux_theme(&mut self)->Task<Message>{
-        if self.settings.theme!="System"||self.theme_query_pending{return Task::none()}
-        self.theme_query_pending=true;
-        Task::perform(linux_theme::query(),Message::LinuxSystemTheme)
+    fn poll_linux_theme(&mut self) -> Task<Message> {
+        if self.settings.theme != "System" || self.theme_query_pending {
+            return Task::none();
+        }
+        self.theme_query_pending = true;
+        Task::perform(linux_theme::query(), Message::LinuxSystemTheme)
     }
-    fn busy(&self)->bool{self.worker.is_some()}
-    fn updating(&self)->bool{self.worker.as_ref().is_some_and(|w|w.kind==Kind::Update)}
-    fn downloading(&self)->bool{self.worker.as_ref().is_some_and(|w|w.kind==Kind::Media)}
-    fn ready(&self)->bool{dependencies::tools(&self.rows).is_some()}
-    fn launch(&mut self,kind:Kind,run:impl FnOnce(engine::Sender,Arc<AtomicBool>)+Send+'static){
-        if self.busy(){return}
-        let (tx,rx)=mpsc::sync_channel(1024);
-        let cancel=Arc::new(AtomicBool::new(false));
-        let flag=cancel.clone();
-        self.worker=Some(Worker{kind,rx,cancel,started:Instant::now()});
-        thread::spawn(move||run(tx,flag));
+    fn busy(&self) -> bool {
+        self.worker.is_some()
     }
-    fn scan(&mut self){
-        if self.busy(){return}
-        self.dependency_status="Checking dependencies…".into();self.dependency_progress=0.;self.dependency_detail.clear();self.dependency_log.clear();self.rows=dependencies::empty();self.manager_approval=None;
-        self.launch(Kind::Scan,dependencies::scan);
+    fn updating(&self) -> bool {
+        self.worker.as_ref().is_some_and(|w| w.kind == Kind::Update)
     }
-    fn approve_executables(&mut self,ids:Vec<linkdrop_core::trust::Identity>){
-        if self.busy()||ids.is_empty(){return}
+    fn downloading(&self) -> bool {
+        self.worker.as_ref().is_some_and(|w| w.kind == Kind::Media)
+    }
+    fn ready(&self) -> bool {
+        dependencies::tools(&self.rows).is_some()
+    }
+    fn launch(
+        &mut self,
+        kind: Kind,
+        run: impl FnOnce(engine::Sender, Arc<AtomicBool>) + Send + 'static,
+    ) {
+        if self.busy() {
+            return;
+        }
+        let (tx, rx) = mpsc::sync_channel(1024);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        self.worker = Some(Worker {
+            kind,
+            rx,
+            cancel,
+            started: Instant::now(),
+        });
+        thread::spawn(move || run(tx, flag));
+    }
+    fn scan(&mut self) {
+        if self.busy() {
+            return;
+        }
+        self.dependency_status = "Checking dependencies…".into();
+        self.dependency_progress = 0.;
+        self.dependency_detail.clear();
+        self.dependency_log.clear();
+        self.rows = dependencies::empty();
+        self.manager_approval = None;
+        self.launch(Kind::Scan, dependencies::scan);
+    }
+    fn approve_executables(&mut self, ids: Vec<linkdrop_core::trust::Identity>) {
+        if self.busy() || ids.is_empty() {
+            return;
+        }
         let mut description=String::from("Approve these exact executable files only if you recognize their installation source. They will run with your user permissions. Linkdrop checks their SHA-256 identity, not their publisher signature. Changed files require approval again.\n\n");
-        for id in &ids{
-            description.push_str(&format!("Selected: {}\nResolved: {}\nSHA-256: {}\n\n",id.path.display(),id.resolved.display(),id.sha256));
+        for id in &ids {
+            description.push_str(&format!(
+                "Selected: {}\nResolved: {}\nSHA-256: {}\n\n",
+                id.path.display(),
+                id.resolved.display(),
+                id.sha256
+            ));
         }
         if !confirm("Approve dependency executable", description) {
             return;
         }
-        match linkdrop_core::trust::approve(&ids){
-            Ok(())=>self.scan(),
-            Err(_)=>self.dependency_detail="Executable identity changed or approval could not be saved. Check again.".into()
+        match linkdrop_core::trust::approve(&ids) {
+            Ok(()) => self.scan(),
+            Err(_) => {
+                self.dependency_detail =
+                    "Executable identity changed or approval could not be saved. Check again."
+                        .into()
+            }
         }
     }
-    fn upgrade_dependency(&mut self,index:usize){
-        if self.busy(){return}
-        let Some(tool)=self.rows.get(index)else{return};
-        if tool.update!=linkdrop_core::package_updates::Update::Available{return}
-        let Some(package)=tool.package.clone()else{return};
+    fn upgrade_dependency(&mut self, index: usize) {
+        if self.busy() {
+            return;
+        }
+        let Some(tool) = self.rows.get(index) else {
+            return;
+        };
+        if tool.update != linkdrop_core::package_updates::Update::Available {
+            return;
+        }
+        let Some(package) = tool.package.clone() else {
+            return;
+        };
         let description = format!(
             "Update {} using {}? The package manager may update required dependencies or request authorization. Linkdrop will wait for it to finish.",
             tool.name,
@@ -137,126 +325,478 @@ impl App {
         if !confirm("Update dependency", description) {
             return;
         }
-        self.dependency_status="Preparing package update…".into();
-        self.dependency_log.clear();self.dependency_detail.clear();self.dependency_progress=0.;
-        self.launch(Kind::Update,move|tx,_|dependencies::upgrade(tx,index,package));
+        self.dependency_status = "Preparing package update…".into();
+        self.dependency_log.clear();
+        self.dependency_detail.clear();
+        self.dependency_progress = 0.;
+        self.launch(Kind::Update, move |tx, _| {
+            dependencies::upgrade(tx, index, package)
+        });
     }
-    fn auth(&self)->Option<Auth>{
-        if self.settings.credential_path.is_empty(){return None}
-        let path=PathBuf::from(&self.settings.credential_path);
-        match self.settings.sign_in.as_str(){ "Use an exported cookie file"=>Some(Auth::CookieFile(path)), "Use my browser"=>Some(Auth::FirefoxProfile(path)), _=>None }
-    }
-    fn media(&self)->Media{
-        let content=match self.content.as_str(){"Video only"=>Content::VideoOnly,"Audio only"=>Content::AudioOnly,_=>Content::VideoAudio};
-        let format=match self.format.as_str(){"MKV"=>Format::Mkv,"MP3"=>Format::Mp3,"M4A"=>Format::M4a,"Opus"=>Format::Opus,"FLAC"=>Format::Flac,"WAV"=>Format::Wav,"Original audio"=>Format::Original,_=>Format::Mp4};
-        let number=self.quality.split_whitespace().next().unwrap_or("").trim_end_matches('p').parse::<u16>().ok();
-        Media{content,format,resolution:if content==Content::AudioOnly{None}else{number},bitrate:if content==Content::AudioOnly{number}else{None},
-            video_codec:match self.settings.video_codec.as_str(){"H.264 / AVC (widely compatible)"=>VideoCodec::Avc,"VP9"=>VideoCodec::Vp9,"AV1"=>VideoCodec::Av1,_=>VideoCodec::Auto},
-            audio_codec:match self.settings.audio_codec.as_str(){"AAC"=>AudioCodec::Aac,"Opus"=>AudioCodec::Opus,_=>AudioCodec::Auto}}
-    }
-    fn qualities(&self)->&'static[&'static str]{if self.content=="Audio only"{if ["Original audio","FLAC","WAV"].contains(&self.format.as_str()){&["Source quality"]}else{BITRATE}}else{RESOLUTION}}
-    fn formats(&self)->&'static[&'static str]{if self.content=="Audio only"{AUDIO}else{VIDEO}}
-    fn start(&mut self,purpose:Purpose){
-        if self.busy(){return}
-        let Some(tools)=dependencies::tools(&self.rows)else{self.status="Required dependencies need attention".into();return};
-        let batch=match Batch::from_input(&self.links){Ok(b)=>b,Err(e)=>{self.status="Invalid video links".into();self.detail=format!("{e:?} — use HTTP or HTTPS links.");return}};
-        let media=self.media();if let Err(e)=media.validate(){self.status="Invalid download settings".into();self.detail=e;return}
-        let client=match self.settings.client.as_str(){"Android VR"=>"android_vr","Embedded web"=>"web_embedded","Mobile web"=>"mweb","Web"=>"web","TV"=>"tv","iOS"=>"ios","Android"=>"android",_=>"default"}.into();
-        let request=Request{batch,target:PathBuf::from(&self.folder),media,tools,auth:self.auth(),alternative_clients:self.settings.alternative_clients,diagnostics:self.settings.diagnostics,client,purpose};
-        self.log.clear();self.detail.clear();self.progress=0.;self.page=Page::Main;self.details=purpose!=Purpose::Download;self.status="Connecting…".into();
-        self.settings.folder=self.folder.clone();if let Err(e)=settings::save(&self.settings){self.detail=format!("Could not save folder: {e}");}
-        self.launch(Kind::Media,move|tx,flag|engine::run_batch(request,tx,flag));
-    }
-    fn cancel(&mut self){if self.updating(){return}if let Some(w)=&self.worker{w.cancel.store(true,Ordering::Release);if w.kind==Kind::Media{self.status="Cancelling…".into()}else{self.dependency_status="Cancelling…".into()}}}
-    fn save_draft(&mut self)->bool{
-        if self.draft.sign_in=="No sign-in fallback"{self.draft.credential_path.clear()}
-        if self.draft.sign_in!="No sign-in fallback"&&(!PathBuf::from(&self.draft.credential_path).is_absolute()||
-            (self.draft.sign_in=="Use my browser"&&!PathBuf::from(&self.draft.credential_path).join("cookies.sqlite").is_file())||
-            (self.draft.sign_in=="Use an exported cookie file"&&!PathBuf::from(&self.draft.credential_path).is_file())){
-            self.detail="Select a valid cookie file or browser profile.".into();return false
+    fn auth(&self) -> Option<Auth> {
+        if self.settings.credential_path.is_empty() {
+            return None;
         }
-        let mut s=self.draft.clone();s.folder=self.folder.clone();s.setup_complete=self.settings.setup_complete;
-        match settings::save(&s){Ok(())=>{self.settings=s;self.detail.clear();true},Err(e)=>{self.detail=format!("Could not save settings: {e}");false}}
-    }
-    fn finish(&mut self,kind:Kind,msg:String,ok:bool){
-        if kind==Kind::Media{self.status=if ok{"Download / diagnostic complete"}else{"Operation finished"}.into();self.detail=msg;self.progress=if ok{100.}else{0.};if !ok{self.details=true};return}
-        self.dependency_status=msg;self.dependency_progress=if ok{100.}else{0.};self.dependency_detail.clear();
-        let ready=self.ready();
-        if ready&&ok&&!self.settings.setup_complete {
-            self.settings.setup_complete=true;
-            if let Err(e)=settings::save(&self.settings){self.settings.setup_complete=false;self.dependency_status=format!("Setup verified but could not save completion: {e}");}
-            else{self.page=Page::Main;}
+        let path = PathBuf::from(&self.settings.credential_path);
+        match self.settings.sign_in.as_str() {
+            "Use an exported cookie file" => Some(Auth::CookieFile(path)),
+            "Use my browser" => Some(Auth::FirefoxProfile(path)),
+            _ => None,
         }
-        self.status=if ready{"Ready to download"}else{"Required dependencies need attention"}.into();
-        if !ready{self.detail="Open Settings > General > Manage dependencies.".into();}else if self.detail=="Open Settings > General > Manage dependencies."{self.detail.clear();}
-
     }
-    fn tick(&mut self)->Task<Message>{
-        let mut events=Vec::new();let mut disconnected=false;let mut kind=None;
-        if let Some(w)=&self.worker{
-            kind=Some(w.kind);
-            for _ in 0..256{match w.rx.try_recv(){Ok(e)=>events.push(e),Err(mpsc::TryRecvError::Disconnected)=>{disconnected=true;break},Err(_)=>break}}
+    fn media(&self) -> Media {
+        let content = match self.content.as_str() {
+            "Video only" => Content::VideoOnly,
+            "Audio only" => Content::AudioOnly,
+            _ => Content::VideoAudio,
+        };
+        let format = match self.format.as_str() {
+            "MKV" => Format::Mkv,
+            "MP3" => Format::Mp3,
+            "M4A" => Format::M4a,
+            "Opus" => Format::Opus,
+            "FLAC" => Format::Flac,
+            "WAV" => Format::Wav,
+            "Original audio" => Format::Original,
+            _ => Format::Mp4,
+        };
+        let number = self
+            .quality
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('p')
+            .parse::<u16>()
+            .ok();
+        Media {
+            content,
+            format,
+            resolution: if content == Content::AudioOnly {
+                None
+            } else {
+                number
+            },
+            bitrate: if content == Content::AudioOnly {
+                number
+            } else {
+                None
+            },
+            video_codec: match self.settings.video_codec.as_str() {
+                "H.264 / AVC (widely compatible)" => VideoCodec::Avc,
+                "VP9" => VideoCodec::Vp9,
+                "AV1" => VideoCodec::Av1,
+                _ => VideoCodec::Auto,
+            },
+            audio_codec: match self.settings.audio_codec.as_str() {
+                "AAC" => AudioCodec::Aac,
+                "Opus" => AudioCodec::Opus,
+                _ => AudioCodec::Auto,
+            },
         }
-        for event in events{
-            let dep=kind!=Some(Kind::Media);
-            match event{
-                Event::Log(line)=>{let log=if dep{&mut self.dependency_log}else{&mut self.log};if log.len()==350{log.pop_front();}log.push_back(line);},
-                Event::Status(s)=>{if dep{self.dependency_status=s;self.dependency_progress=0.;self.dependency_detail.clear()}else{self.status=s;self.progress=0.;self.detail.clear()}},
-                Event::Progress(p,d)=>{if dep{self.dependency_progress=p;self.dependency_detail=d}else{self.status="Downloading…".into();self.progress=p;self.detail=d}},
-                Event::ToolState(rows)=>self.rows=rows,
-                Event::ManagerApproval(id)=>self.manager_approval=id,
-                Event::Finished(s,ok)=>{self.worker=None;if let Some(k)=kind{self.finish(k,s,ok)}}
+    }
+    fn qualities(&self) -> &'static [&'static str] {
+        if self.content == "Audio only" {
+            if ["Original audio", "FLAC", "WAV"].contains(&self.format.as_str()) {
+                &["Source quality"]
+            } else {
+                BITRATE
+            }
+        } else {
+            RESOLUTION
+        }
+    }
+    fn formats(&self) -> &'static [&'static str] {
+        if self.content == "Audio only" {
+            AUDIO
+        } else {
+            VIDEO
+        }
+    }
+    fn start(&mut self, purpose: Purpose) {
+        if self.busy() {
+            return;
+        }
+        let Some(tools) = dependencies::tools(&self.rows) else {
+            self.status = "Required dependencies need attention".into();
+            return;
+        };
+        let batch = match Batch::from_input(&self.links) {
+            Ok(b) => b,
+            Err(e) => {
+                self.status = "Invalid video links".into();
+                self.detail = format!("{e:?} — use HTTP or HTTPS links.");
+                return;
+            }
+        };
+        let media = self.media();
+        if let Err(e) = media.validate() {
+            self.status = "Invalid download settings".into();
+            self.detail = e;
+            return;
+        }
+        let client = match self.settings.client.as_str() {
+            "Android VR" => "android_vr",
+            "Embedded web" => "web_embedded",
+            "Mobile web" => "mweb",
+            "Web" => "web",
+            "TV" => "tv",
+            "iOS" => "ios",
+            "Android" => "android",
+            _ => "default",
+        }
+        .into();
+        let request = Request {
+            batch,
+            target: PathBuf::from(&self.folder),
+            media,
+            tools,
+            auth: self.auth(),
+            alternative_clients: self.settings.alternative_clients,
+            diagnostics: self.settings.diagnostics,
+            client,
+            purpose,
+        };
+        self.log.clear();
+        self.detail.clear();
+        self.progress = 0.;
+        self.page = Page::Main;
+        self.details = purpose != Purpose::Download;
+        self.status = "Connecting…".into();
+        self.settings.folder = self.folder.clone();
+        if let Err(e) = settings::save(&self.settings) {
+            self.detail = format!("Could not save folder: {e}");
+        }
+        self.launch(Kind::Media, move |tx, flag| {
+            engine::run_batch(request, tx, flag)
+        });
+    }
+    fn cancel(&mut self) {
+        if self.updating() {
+            return;
+        }
+        if let Some(w) = &self.worker {
+            w.cancel.store(true, Ordering::Release);
+            if w.kind == Kind::Media {
+                self.status = "Cancelling…".into()
+            } else {
+                self.dependency_status = "Cancelling…".into()
             }
         }
-        if disconnected&&self.worker.is_some(){
-            self.worker=None;
-            if let Some(k)=kind{
-                if k==Kind::Update{self.rows=dependencies::empty();self.manager_approval=None;}
+    }
+    fn save_draft(&mut self) -> bool {
+        if self.draft.sign_in == "No sign-in fallback" {
+            self.draft.credential_path.clear()
+        }
+        if self.draft.sign_in != "No sign-in fallback"
+            && (!PathBuf::from(&self.draft.credential_path).is_absolute()
+                || (self.draft.sign_in == "Use my browser"
+                    && !PathBuf::from(&self.draft.credential_path)
+                        .join("cookies.sqlite")
+                        .is_file())
+                || (self.draft.sign_in == "Use an exported cookie file"
+                    && !PathBuf::from(&self.draft.credential_path).is_file()))
+        {
+            self.detail = "Select a valid cookie file or browser profile.".into();
+            return false;
+        }
+        let mut s = self.draft.clone();
+        s.folder = self.folder.clone();
+        s.setup_complete = self.settings.setup_complete;
+        match settings::save(&s) {
+            Ok(()) => {
+                self.settings = s;
+                self.detail.clear();
+                true
+            }
+            Err(e) => {
+                self.detail = format!("Could not save settings: {e}");
+                false
+            }
+        }
+    }
+    fn finish(&mut self, kind: Kind, msg: String, ok: bool) {
+        if kind == Kind::Media {
+            self.status = if ok {
+                "Download / diagnostic complete"
+            } else {
+                "Operation finished"
+            }
+            .into();
+            self.detail = msg;
+            self.progress = if ok { 100. } else { 0. };
+            if !ok {
+                self.details = true
+            };
+            return;
+        }
+        self.dependency_status = msg;
+        self.dependency_progress = if ok { 100. } else { 0. };
+        self.dependency_detail.clear();
+        let ready = self.ready();
+        if ready && ok && !self.settings.setup_complete {
+            self.settings.setup_complete = true;
+            if let Err(e) = settings::save(&self.settings) {
+                self.settings.setup_complete = false;
+                self.dependency_status =
+                    format!("Setup verified but could not save completion: {e}");
+            } else {
+                self.page = Page::Main;
+            }
+        }
+        self.status = if ready {
+            "Ready to download"
+        } else {
+            "Required dependencies need attention"
+        }
+        .into();
+        if !ready {
+            self.detail = "Open Settings > General > Manage dependencies.".into();
+        } else if self.detail == "Open Settings > General > Manage dependencies." {
+            self.detail.clear();
+        }
+    }
+    fn tick(&mut self) -> Task<Message> {
+        let mut events = Vec::new();
+        let mut disconnected = false;
+        let mut kind = None;
+        if let Some(w) = &self.worker {
+            kind = Some(w.kind);
+            for _ in 0..256 {
+                match w.rx.try_recv() {
+                    Ok(e) => events.push(e),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+        for event in events {
+            let dep = kind != Some(Kind::Media);
+            match event {
+                Event::Log(line) => {
+                    let log = if dep {
+                        &mut self.dependency_log
+                    } else {
+                        &mut self.log
+                    };
+                    if log.len() == 350 {
+                        log.pop_front();
+                    }
+                    log.push_back(line);
+                }
+                Event::Status(s) => {
+                    if dep {
+                        self.dependency_status = s;
+                        self.dependency_progress = 0.;
+                        self.dependency_detail.clear()
+                    } else {
+                        self.status = s;
+                        self.progress = 0.;
+                        self.detail.clear()
+                    }
+                }
+                Event::Progress(p, d) => {
+                    if dep {
+                        self.dependency_progress = p;
+                        self.dependency_detail = d
+                    } else {
+                        self.status = "Downloading…".into();
+                        self.progress = p;
+                        self.detail = d
+                    }
+                }
+                Event::ToolState(rows) => self.rows = rows,
+                Event::ManagerApproval(id) => self.manager_approval = id,
+                Event::Finished(s, ok) => {
+                    self.worker = None;
+                    if let Some(k) = kind {
+                        self.finish(k, s, ok)
+                    }
+                }
+            }
+        }
+        if disconnected && self.worker.is_some() {
+            self.worker = None;
+            if let Some(k) = kind {
+                if k == Kind::Update {
+                    self.rows = dependencies::empty();
+                    self.manager_approval = None;
+                }
                 self.finish(k,"Worker exited without a verified result. Restart Linkdrop before retrying an update.".into(),false)
             }
         }
-        if self.worker.is_none(){if let Some(id)=self.close_after.take(){return window::close(id)}}
+        if self.worker.is_none() {
+            if let Some(id) = self.close_after.take() {
+                return window::close(id);
+            }
+        }
         Task::none()
     }
-    fn update(&mut self,m:Message)->Task<Message>{
-        match m{
-            Message::Tick=>return self.tick(),
+    fn update(&mut self, m: Message) -> Task<Message> {
+        match m {
+            Message::Tick => return self.tick(),
             #[cfg(not(target_os = "linux"))]
-            Message::SystemTheme(mode)=>self.system_dark=matches!(mode,theme::Mode::Dark),
+            Message::SystemTheme(mode) => self.system_dark = matches!(mode, theme::Mode::Dark),
             #[cfg(target_os = "linux")]
-            Message::PollSystemTheme=>return self.poll_linux_theme(),
+            Message::PollSystemTheme => return self.poll_linux_theme(),
             #[cfg(target_os = "linux")]
-            Message::LinuxSystemTheme(value)=>{
-                self.theme_query_pending=false;
-                if let Some(dark)=value{self.system_dark=dark;}
-            },
-            Message::CloseRequested(id)=>{if self.busy(){self.close_after=Some(id);if self.updating(){self.dependency_detail="Linkdrop will close after the package manager finishes.".into();}else{self.cancel()}}else{return window::close(id)}},
-            Message::Links(s)=>self.links=s,Message::Paste=>return clipboard::read().map(Message::Pasted),
-            Message::Pasted(s)=>{if let Some(s)=s{self.links=s.trim().replace("\r\n",",").replace(['\r','\n'],",");}},
-            Message::Content(s)=>{self.content=s;self.format=self.formats()[0].into();self.quality=self.qualities()[0].into();},
-            Message::Format(s)=>{self.format=s;self.quality=self.qualities()[0].into();},Message::Quality(s)=>self.quality=s,
-            Message::Folder(s)=>self.folder=s,
-            Message::Browse=>return Task::perform(async{rfd::AsyncFileDialog::new().pick_folder().await.map(|p|p.path().to_owned())},Message::PickFolder),
-            Message::PickFolder(p)=>{if let Some(p)=p{self.folder=p.to_string_lossy().into_owned();}},
-            Message::Start=>self.start(Purpose::Download),Message::Cancel=>self.cancel(),Message::ToggleDetails=>self.details=!self.details,
-            Message::ShowSettings=>{if !self.downloading(){self.draft=self.settings.clone();self.tab=0;self.page=Page::Settings;self.detail.clear();}},
-            Message::Tab(i)=>{self.tab=i;self.detail.clear();},
-            Message::Theme(s)=>self.draft.theme=s,Message::SignIn(s)=>{if self.draft.sign_in!=s{self.draft.credential_path.clear();}self.draft.sign_in=s;},
-            Message::Credential(s)=>self.draft.credential_path=s,
-            Message::BrowseCredential=>{let folder=self.draft.sign_in=="Use my browser";return Task::perform(async move{let dialog=rfd::AsyncFileDialog::new();if folder{dialog.pick_folder().await.map(|p|p.path().to_owned())}else{dialog.add_filter("Cookie files",&["txt"]).pick_file().await.map(|p|p.path().to_owned())}},Message::PickCredential)},
-            Message::PickCredential(p)=>{if let Some(p)=p{self.draft.credential_path=p.to_string_lossy().into_owned()}},
-            Message::Client(s)=>self.draft.client=s,Message::Alternative(v)=>self.draft.alternative_clients=v,Message::Diagnostics(v)=>self.draft.diagnostics=v,
-            Message::VideoCodec(s)=>self.draft.video_codec=s,Message::AudioCodec(s)=>self.draft.audio_codec=s,
-            Message::Save=>{if self.save_draft(){self.page=Page::Main;}},
-            Message::Back=>{if self.page==Page::Dependencies{if self.settings.setup_complete&&!self.busy(){self.page=Page::Settings;}}else{self.page=Page::Main;self.detail.clear();}},
-            Message::Inspect=>{if self.save_draft(){self.start(Purpose::Inspect);}},Message::Test=>{if self.save_draft(){self.start(Purpose::TestSignIn);}},
-            Message::Dependencies=>{self.page=Page::Dependencies;self.scan()},
-            Message::Check=>self.scan(),
-            Message::UpgradeDependency(index)=>self.upgrade_dependency(index),
-            Message::ApproveDependency(index)=>{if let Some(row)=self.rows.get(index){self.approve_executables(row.approval.clone());}},
-            Message::ApproveManager=>{if let Some(id)=self.manager_approval.clone(){self.approve_executables(vec![id]);}},
-            Message::DependencyLink(url)=>{if let Err(e)=open::that(url){self.dependency_detail=format!("Could not open GitHub: {e}");}},
-            Message::ReleasePage=>{if let Err(e)=open::that(RELEASES){self.detail=format!("Could not open GitHub: {e}");}}
+            Message::LinuxSystemTheme(value) => {
+                self.theme_query_pending = false;
+                if let Some(dark) = value {
+                    self.system_dark = dark;
+                }
+            }
+            Message::CloseRequested(id) => {
+                if self.busy() {
+                    self.close_after = Some(id);
+                    if self.updating() {
+                        self.dependency_detail =
+                            "Linkdrop will close after the package manager finishes.".into();
+                    } else {
+                        self.cancel()
+                    }
+                } else {
+                    return window::close(id);
+                }
+            }
+            Message::Links(s) => self.links = s,
+            Message::Paste => return clipboard::read().map(Message::Pasted),
+            Message::Pasted(s) => {
+                if let Some(s) = s {
+                    self.links = s.trim().replace("\r\n", ",").replace(['\r', '\n'], ",");
+                }
+            }
+            Message::Content(s) => {
+                self.content = s;
+                self.format = self.formats()[0].into();
+                self.quality = self.qualities()[0].into();
+            }
+            Message::Format(s) => {
+                self.format = s;
+                self.quality = self.qualities()[0].into();
+            }
+            Message::Quality(s) => self.quality = s,
+            Message::Folder(s) => self.folder = s,
+            Message::Browse => {
+                return Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .pick_folder()
+                            .await
+                            .map(|p| p.path().to_owned())
+                    },
+                    Message::PickFolder,
+                )
+            }
+            Message::PickFolder(p) => {
+                if let Some(p) = p {
+                    self.folder = p.to_string_lossy().into_owned();
+                }
+            }
+            Message::Start => self.start(Purpose::Download),
+            Message::Cancel => self.cancel(),
+            Message::ToggleDetails => self.details = !self.details,
+            Message::ShowSettings => {
+                if !self.downloading() {
+                    self.draft = self.settings.clone();
+                    self.tab = 0;
+                    self.page = Page::Settings;
+                    self.detail.clear();
+                }
+            }
+            Message::Tab(i) => {
+                self.tab = i;
+                self.detail.clear();
+            }
+            Message::Theme(s) => self.draft.theme = s,
+            Message::SignIn(s) => {
+                if self.draft.sign_in != s {
+                    self.draft.credential_path.clear();
+                }
+                self.draft.sign_in = s;
+            }
+            Message::Credential(s) => self.draft.credential_path = s,
+            Message::BrowseCredential => {
+                let folder = self.draft.sign_in == "Use my browser";
+                return Task::perform(
+                    async move {
+                        let dialog = rfd::AsyncFileDialog::new();
+                        if folder {
+                            dialog.pick_folder().await.map(|p| p.path().to_owned())
+                        } else {
+                            dialog
+                                .add_filter("Cookie files", &["txt"])
+                                .pick_file()
+                                .await
+                                .map(|p| p.path().to_owned())
+                        }
+                    },
+                    Message::PickCredential,
+                );
+            }
+            Message::PickCredential(p) => {
+                if let Some(p) = p {
+                    self.draft.credential_path = p.to_string_lossy().into_owned()
+                }
+            }
+            Message::Client(s) => self.draft.client = s,
+            Message::Alternative(v) => self.draft.alternative_clients = v,
+            Message::Diagnostics(v) => self.draft.diagnostics = v,
+            Message::VideoCodec(s) => self.draft.video_codec = s,
+            Message::AudioCodec(s) => self.draft.audio_codec = s,
+            Message::Save => {
+                if self.save_draft() {
+                    self.page = Page::Main;
+                }
+            }
+            Message::Back => {
+                if self.page == Page::Dependencies {
+                    if self.settings.setup_complete && !self.busy() {
+                        self.page = Page::Settings;
+                    }
+                } else {
+                    self.page = Page::Main;
+                    self.detail.clear();
+                }
+            }
+            Message::Inspect => {
+                if self.save_draft() {
+                    self.start(Purpose::Inspect);
+                }
+            }
+            Message::Test => {
+                if self.save_draft() {
+                    self.start(Purpose::TestSignIn);
+                }
+            }
+            Message::Dependencies => {
+                self.page = Page::Dependencies;
+                self.scan()
+            }
+            Message::Check => self.scan(),
+            Message::UpgradeDependency(index) => self.upgrade_dependency(index),
+            Message::ApproveDependency(index) => {
+                if let Some(row) = self.rows.get(index) {
+                    self.approve_executables(row.approval.clone());
+                }
+            }
+            Message::ApproveManager => {
+                if let Some(id) = self.manager_approval.clone() {
+                    self.approve_executables(vec![id]);
+                }
+            }
+            Message::DependencyLink(url) => {
+                if let Err(e) = open::that(url) {
+                    self.dependency_detail = format!("Could not open GitHub: {e}");
+                }
+            }
+            Message::ReleasePage => {
+                if let Err(e) = open::that(RELEASES) {
+                    self.detail = format!("Could not open GitHub: {e}");
+                }
+            }
         }
         Task::none()
     }
@@ -278,42 +818,68 @@ fn startup_error(description: impl Into<String>) {
         .show();
 }
 
-fn main()->iced::Result {
-    if !matches!(linkdrop_core::unprivileged_session(),Ok(true)){
-        startup_error("Run Linkdrop as a normal user, not as administrator or root. This protects your system when external dependencies are executed.");return Ok(())
+fn main() -> iced::Result {
+    if !matches!(linkdrop_core::unprivileged_session(), Ok(true)) {
+        startup_error("Run Linkdrop as a normal user, not as administrator or root. This protects your system when external dependencies are executed.");
+        return Ok(());
     }
-    let lock=match settings::instance_lock(){Ok(f)=>f,Err(_)=>{startup_error("Linkdrop is already running, or its settings directory is unavailable.");return Ok(())}};
-    match dependencies::package_recovery_required(){
-        Ok(false)=>{},
-        Ok(true)=>{
+    let lock = match settings::instance_lock() {
+        Ok(f) => f,
+        Err(_) => {
+            startup_error("Linkdrop is already running, or its settings directory is unavailable.");
+            return Ok(());
+        }
+    };
+    match dependencies::package_recovery_required() {
+        Ok(false) => {}
+        Ok(true) => {
             if !confirm(
                 "Unverified package update",
                 "An earlier package update may have been interrupted. Check that WinGet or Homebrew and all installers have finished, and repair the installation if necessary. Only confirm when no related transaction is still running. Linkdrop will then recheck dependencies; it will not retry the update automatically.",
             ) {
                 return Ok(());
             }
-            if dependencies::acknowledge_package_recovery().is_err(){
-                startup_error("Could not clear the package recovery marker. No dependency commands will be run.");return Ok(())
+            if dependencies::acknowledge_package_recovery().is_err() {
+                startup_error("Could not clear the package recovery marker. No dependency commands will be run.");
+                return Ok(());
             }
-        },
-        Err(_)=>{
-            startup_error("Could not verify package recovery state. No dependency commands will be run.");return Ok(())
-        },
+        }
+        Err(_) => {
+            startup_error(
+                "Could not verify package recovery state. No dependency commands will be run.",
+            );
+            return Ok(());
+        }
     }
-    if let Err(e)=linkdrop_core::cleanup_credential_sessions(){
-        startup_error(format!("Credential session cleanup failed: {e}"));return Ok(())
+    if let Err(e) = linkdrop_core::cleanup_credential_sessions() {
+        startup_error(format!("Credential session cleanup failed: {e}"));
+        return Ok(());
     }
-    let settings=match settings::load(){Ok(s)=>s,Err(_)=>{
-        startup_error("Settings could not be read and no valid backup is available. The original files have been preserved. Repair or move the settings files before restarting.");return Ok(())
-    }};
-    let lock=Arc::new(lock);
-    iced::application(move||{
-        let mut app=App::new(lock.clone(),settings.clone());
-        let task=app.initial_theme();
-        (app,task)
-    },App::update,App::view)
-        .title(concat!("Linkdrop ", env!("CARGO_PKG_VERSION")))
-        .theme(App::theme).subscription(App::subscription)
-        .window(window::Settings{size:Size::new(840.,540.),min_size:Some(Size::new(700.,480.)),exit_on_close_request:false,..Default::default()})
-        .run()
+    let settings = match settings::load() {
+        Ok(s) => s,
+        Err(_) => {
+            startup_error("Settings could not be read and no valid backup is available. The original files have been preserved. Repair or move the settings files before restarting.");
+            return Ok(());
+        }
+    };
+    let lock = Arc::new(lock);
+    iced::application(
+        move || {
+            let mut app = App::new(lock.clone(), settings.clone());
+            let task = app.initial_theme();
+            (app, task)
+        },
+        App::update,
+        App::view,
+    )
+    .title(concat!("Linkdrop ", env!("CARGO_PKG_VERSION")))
+    .theme(App::theme)
+    .subscription(App::subscription)
+    .window(window::Settings {
+        size: Size::new(840., 540.),
+        min_size: Some(Size::new(700., 480.)),
+        exit_on_close_request: false,
+        ..Default::default()
+    })
+    .run()
 }
