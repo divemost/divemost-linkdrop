@@ -18,6 +18,9 @@ fn main() {
         return;
     }
     if args.get(1).is_some_and(|s| s == "fixture-parent") {
+        // The exit fixture deliberately leaves its grandchild running so
+        // run_process must clean up the process tree after the parent exits.
+        #[allow(clippy::zombie_processes)]
         let mut child = Command::new(std::env::current_exe().unwrap())
             .arg("fixture-grandchild")
             .arg(&args[2])

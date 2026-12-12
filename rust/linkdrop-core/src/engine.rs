@@ -1021,8 +1021,10 @@ mod tests {
     }
     #[test]
     fn format_constraints() {
-        let mut m = Media::default();
-        m.audio_codec = AudioCodec::Opus;
+        let mut m = Media {
+            audio_codec: AudioCodec::Opus,
+            ..Media::default()
+        };
         assert!(m.validate().is_err());
         m.format = Format::Mkv;
         assert!(m.validate().is_ok());
