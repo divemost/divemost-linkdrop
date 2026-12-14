@@ -68,6 +68,7 @@ enum Message {
     #[cfg(target_os = "linux")]
     LinuxSystemTheme(Option<bool>),
     CloseRequested(window::Id),
+    WindowResized(Size),
     Links(String),
     Paste,
     Pasted(Option<String>),
@@ -130,11 +131,35 @@ struct App {
     close_after: Option<window::Id>,
     system_dark: bool,
     logo: image::Handle,
+    chevrons: [image::Handle; 4],
+    window_size: Size,
     #[cfg(target_os = "linux")]
     theme_query_pending: bool,
 }
 fn rgb(hex: u32) -> Color {
     Color::from_rgb8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+// A single chevron shape, rasterized at 2x and rotated by 90 degrees.
+// Fixed optical bounds prevent the label shifting between states.
+fn chevron(dark: bool, expanded: bool) -> image::Handle {
+    let color = if dark { [235, 242, 241] } else { [25, 41, 43] };
+    let mut pixels = Vec::with_capacity(32 * 32 * 4);
+    for y in 0..32 {
+        for x in 0..32 {
+            let (x, y) = if expanded { (y, 31 - x) } else { (x, y) };
+            let x = x as f32 + 0.5;
+            let y = y as f32 + 0.5;
+            let distance = ((x - 11.0) - (10.0 - (y - 16.0).abs())).abs();
+            let alpha = if (6.0..=26.0).contains(&y) {
+                ((2.2 - distance) * 255.0).clamp(0.0, 255.0) as u8
+            } else {
+                0
+            };
+            pixels.extend([color[0], color[1], color[2], alpha]);
+        }
+    }
+    image::Handle::from_rgba(32, 32, pixels)
 }
 
 impl App {
@@ -172,6 +197,13 @@ impl App {
             #[cfg(target_os = "linux")]
             theme_query_pending: false,
             logo: image::Handle::from_bytes(include_bytes!("../../../Linkdrop.png").as_slice()),
+            chevrons: [
+                chevron(false, false),
+                chevron(false, true),
+                chevron(true, false),
+                chevron(true, true),
+            ],
+            window_size: Size::new(840., 540.),
         };
         a.scan();
         a
@@ -209,6 +241,7 @@ impl App {
             }))
             .map(|_| Message::Tick),
             window::close_requests().map(Message::CloseRequested),
+            window::resize_events().map(|(_, size)| Message::WindowResized(size)),
         ];
         #[cfg(not(target_os = "linux"))]
         subscriptions.push(iced::system::theme_changes().map(Message::SystemTheme));
@@ -437,7 +470,7 @@ impl App {
         self.detail.clear();
         self.progress = 0.;
         self.page = Page::Main;
-        self.details = purpose != Purpose::Download;
+        self.details |= purpose != Purpose::Download;
         self.status = "Connecting…".into();
         self.settings.folder = self.folder.clone();
         if let Err(e) = settings::save(&self.settings) {
@@ -672,6 +705,7 @@ impl App {
             }
             Message::Start => self.start(Purpose::Download),
             Message::Cancel => self.cancel(),
+            Message::WindowResized(size) => self.window_size = size,
             Message::ToggleDetails => self.details = !self.details,
             Message::ShowSettings => {
                 if !self.downloading() {

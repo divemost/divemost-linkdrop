@@ -406,7 +406,7 @@ pub fn hidden_command(path: &Path) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        c.creation_flags(0x08000000);
+        c.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
     #[cfg(unix)]
     {
@@ -573,6 +573,7 @@ fn run_inner(
     let mut child = {
         use process_wrap::std::{CommandWrap, CreationFlags, JobObject};
         let mut wrapped = CommandWrap::from(command);
+        // Keep the flag on the wrapped command too, including Job Object launches.
         wrapped.wrap(CreationFlags(
             windows::Win32::System::Threading::CREATE_NO_WINDOW,
         ));

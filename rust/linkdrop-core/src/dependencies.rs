@@ -255,6 +255,12 @@ fn probe_path(i: usize, path: &Path, cancel: &AtomicBool) -> Option<String> {
     if cancel.load(Ordering::Acquire) || !is_executable(path) {
         return None;
     }
+    // Probe the actual target instead of a portable WinGet link when possible.
+    // Avoid canonicalizing Unix Python entry points, which may rely on their path.
+    #[cfg(windows)]
+    let resolved = std::fs::canonicalize(path).ok();
+    #[cfg(windows)]
+    let path = resolved.as_deref().unwrap_or(path);
     let mut args = vec![SPECS[i].2.to_owned()];
     if i == 0 {
         args.splice(0..0, ["--ignore-config".into(), "--no-plugin-dirs".into()]);

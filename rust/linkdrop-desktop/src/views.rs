@@ -227,10 +227,33 @@ fn log_panel(log: &VecDeque<String>, height: f32) -> Element<'_, Message> {
         .map(String::as_str)
         .collect::<Vec<_>>()
         .join("\n");
-    container(scrollable(text(lines).size(12)).height(height))
-        .padding(8)
-        .style(container::rounded_box)
-        .into()
+    let content = if lines.is_empty() {
+        text("No activity yet.").size(13)
+    } else {
+        text(lines).size(12).font(iced::Font::MONOSPACE)
+    };
+    container(
+        scrollable(content.width(Length::Fill))
+            .width(Length::Fill)
+            .height(height)
+            .anchor_bottom(),
+    )
+    .width(Length::Fill)
+    .padding(10)
+    .style(|theme: &Theme| {
+        let dark = dark_theme(theme);
+        container::Style {
+            background: Some(rgb(if dark { 0x20282b } else { 0xffffff }).into()),
+            text_color: Some(rgb(if dark { 0xbecece } else { 0x455759 })),
+            border: Border {
+                color: rgb(if dark { 0x354244 } else { 0xdae7e4 }),
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            ..container::Style::default()
+        }
+    })
+    .into()
 }
 
 impl App {
@@ -240,19 +263,20 @@ impl App {
             Page::Settings => self.settings_page(),
             Page::Dependencies => self.dependency_page(),
         };
-        // Same centered width cap and compact form as the Windows reference.
-        container(
-            scrollable(
+        // Center the capped content *inside* the full-width scroll viewport.
+        let cap = (880.0 + (self.window_size.width - 1920.0).max(0.0) * 0.2).min(1120.0);
+        scrollable(
+            container(
                 container(body)
                     .padding([22, 26])
                     .width(Length::Fill)
-                    .max_width(880),
+                    .max_width(cap),
             )
-            .width(Length::Fill),
+            .width(Length::Fill)
+            .align_x(Horizontal::Center),
         )
         .width(Length::Fill)
         .height(Length::Fill)
-        .align_x(Horizontal::Center)
         .into()
     }
     fn main_page(&self) -> Element<'_, Message> {
@@ -341,12 +365,17 @@ impl App {
             ]
             .spacing(10),
             button(
-                text(if self.details {
-                    "⌄  Download details"
-                } else {
-                    "›  Download details"
-                })
-                .size(14)
+                row![
+                    image(
+                        self.chevrons[usize::from(self.dark()) * 2 + usize::from(self.details)]
+                            .clone()
+                    )
+                        .width(16)
+                        .height(16),
+                    text("Download details").size(14)
+                ]
+                .spacing(8)
+                .align_y(iced::Alignment::Center)
             )
             .on_press(Message::ToggleDetails)
             .style(button::text)
@@ -354,7 +383,8 @@ impl App {
         ]
         .spacing(10);
         if self.details {
-            layout = layout.push(log_panel(&self.log, 190.0));
+            let height = (self.window_size.height - 470.0).max(170.0);
+            layout = layout.push(log_panel(&self.log, height));
         }
         let progress = progress_bar(0.0..=100.0, self.progress).girth(8);
         layout = layout.push(text(&self.status).size(15)).push(
