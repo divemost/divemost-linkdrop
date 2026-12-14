@@ -247,11 +247,7 @@ fn ffmpeg_capabilities(encoders: &[String], muxers: &[String]) -> bool {
             .iter()
             .all(|n| table_has(muxers, n))
 }
-fn probe_path(
-    i: usize,
-    path: &Path,
-    cancel: &AtomicBool,
-) -> Option<String> {
+fn probe_path(i: usize, path: &Path, cancel: &AtomicBool) -> Option<String> {
     if cancel.load(Ordering::Acquire) || !is_executable(path) {
         return None;
     }
@@ -619,8 +615,7 @@ pub fn upgrade(tx: Sender, index: usize, expected: Package) {
             );
             return false;
         }
-        if index == 1
-            && sibling_ffprobe(path).is_none_or(|probe| trust::validate(&probe).is_err())
+        if index == 1 && sibling_ffprobe(path).is_none_or(|probe| trust::validate(&probe).is_err())
         {
             engine::log(&tx, "FFprobe missing or unusable; update refused.".into());
             return false;
@@ -724,8 +719,8 @@ mod tests {
         fixture(&dir.path().join("ffprobe"), "ffprobe version 8.1");
         assert!(probe_path(1, &path, &AtomicBool::new(false)).is_none());
     }
-    #[test]
     #[cfg(unix)]
+    #[test]
     fn replaced_dependency_is_detected_without_approval() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("deno");
