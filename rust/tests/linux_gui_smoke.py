@@ -151,6 +151,22 @@ with tempfile.TemporaryDirectory(prefix="linkdrop-linux-test-") as directory:
                          lambda: inspect_media(downloads), 90)
         print("Verified output: " + ", ".join(p.name for p in files), flush=True)
         capture(win, "02-download-complete")
+        # Maximize the actual window and inspect both disclosure states.
+        # The compact content is centered inside the larger viewport.
+        activate(win)
+        x("key", "alt+F10")
+        wait_for("maximized window", lambda: geometry(win)[0] > width)
+        wide, tall = geometry(win)
+        capture(win, "06-maximized-collapsed")
+        cap = min(1120, 880 + max(0, wide - 1920) * 0.2)
+        left = int((wide - min(wide, cap)) / 2)
+        click(win, left + 95, 372)
+        capture(win, "07-maximized-details")
+        click(win, left + 95, 372)
+        capture(win, "08-maximized-recollapsed")
+        # Return to normal size before continuing the existing settings test.
+        x("key", "alt+F10")
+        wait_for("restored window", lambda: geometry(win)[0] == width)
         click(win, width - 43, 45)
         capture(win, "03-settings")
         close(proc, win)
