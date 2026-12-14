@@ -830,8 +830,9 @@ pub fn run_batch(mut r: Request, tx: Sender, cancel: Arc<AtomicBool>) {
                 };
                 let auth = prepared.as_ref().map(|p| &p.auth);
                 let args = arguments(&r, &link, auth, client);
-                crate::trust::validate(&r.tools.ytdlp)
-                    .map_err(|_| "yt-dlp missing or unusable before launch. Recheck Manage dependencies.")?;
+                crate::trust::validate(&r.tools.ytdlp).map_err(|_| {
+                    "yt-dlp missing or unusable before launch. Recheck Manage dependencies."
+                })?;
                 let mut final_report = crate::output::FinalReport::default();
                 let result = run_inner(
                     &r.tools.ytdlp,

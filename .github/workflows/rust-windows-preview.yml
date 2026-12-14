@@ -32,7 +32,7 @@ jobs:
           Install only missing media tools using the instructions in README.md.
           Installed dependencies are detected automatically; no approval prompts.
           Report any unexpected warning or download failure before distribution.
-          Application source: https://github.com/divemost/divemost-linkdrop/tree/7d85b1a52b24e5d5a03ad0c99a0541150d99f1d5
+          Application source: https://github.com/divemost/divemost-linkdrop/tree/17c1484c935ab4a9573e8c90ac8299b48face690
           '@ | Set-Content -Encoding utf8 stage/TEST-BUILD.txt
           $name = 'Linkdrop-0.25.0-alpha.1-Rust-Windows-x64-auto-detect-test.zip'
           Compress-Archive -Path stage/* -DestinationPath "dist/$name"
@@ -41,7 +41,7 @@ jobs:
           $hash = (Get-FileHash "dist/$name" -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $name" | Set-Content -Encoding ascii dist/SHA256SUMS.txt
           Copy-Item rust/Cargo.lock dist/Cargo.lock
-          "Application source: 7d85b1a52b24e5d5a03ad0c99a0541150d99f1d5" | Set-Content -Encoding ascii dist/SOURCE.txt
+          "Application source: 17c1484c935ab4a9573e8c90ac8299b48face690" | Set-Content -Encoding ascii dist/SOURCE.txt
           "Build workflow commit: $env:GITHUB_SHA" | Add-Content -Encoding ascii dist/SOURCE.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
