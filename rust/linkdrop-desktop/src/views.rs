@@ -305,7 +305,7 @@ impl App {
     }
     fn main_page(&self) -> Element<'_, Message> {
         let busy = self.downloading();
-        let ready = self.ready() && !self.busy();
+        let ready = self.can_start();
         let icon = image(image::Handle::from_bytes(if self.dark() {
             GEAR_DARK
         } else {
@@ -460,7 +460,7 @@ impl App {
                     &dep_status,
                     action(
                         "Manage dependencies…",
-                        (!self.busy()).then_some(Message::Dependencies),
+                        (!self.downloading() && !self.updating()).then_some(Message::Dependencies),
                         false,
                     ),
                     muted,

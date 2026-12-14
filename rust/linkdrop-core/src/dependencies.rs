@@ -456,6 +456,15 @@ fn scan_rows(
         if let Some(path) = &rows[i].path {
             engine::log(tx, format!("{}: {}", rows[i].name, path.display()));
         }
+        engine::send(tx, Event::ToolState(rows.clone()));
+    }
+    // Complete all local executable checks before asking package managers
+    // about updates. The GUI can use the tools as soon as these checks pass.
+    engine::send(tx, Event::Status("Checking for dependency updates…".into()));
+    for i in 0..SPECS.len() {
+        if cancel.load(Ordering::Acquire) {
+            break;
+        }
         if rows[i].usable {
             if let Some(path) = &rows[i].path {
                 if let Some(package) = package_updates::owner(i, path, cancel) {

@@ -103,7 +103,7 @@ impl Snapshot {
                 )
             }
         };
-        Ok((path, current, outcome))
+        Ok((reported.to_owned(), current, outcome))
     }
     pub(crate) fn verify(
         &self,

@@ -120,6 +120,7 @@ struct App {
     folder: String,
     rows: Vec<ToolStatus>,
     worker: Option<Worker>,
+    pending_media: Option<Purpose>,
     details: bool,
     log: VecDeque<String>,
     status: String,
@@ -185,6 +186,7 @@ impl App {
             quality: RESOLUTION[0].into(),
             rows: dependencies::empty(),
             worker: None,
+            pending_media: None,
             details: false,
             log: VecDeque::new(),
             status: "Checking required tools…".into(),
@@ -280,10 +282,14 @@ impl App {
         self.worker.as_ref().is_some_and(|w| w.kind == Kind::Update)
     }
     fn downloading(&self) -> bool {
-        self.worker.as_ref().is_some_and(|w| w.kind == Kind::Media)
+        self.pending_media.is_some() || self.worker.as_ref().is_some_and(|w| w.kind == Kind::Media)
     }
     fn ready(&self) -> bool {
         dependencies::tools(&self.rows).is_some()
+            && self.rows.iter().all(|row| row.status != "Checking…" && row.status != "Check cancelled")
+    }
+    fn can_start(&self) -> bool {
+        self.ready() && !self.downloading() && !self.updating()
     }
     fn launch(
         &mut self,
@@ -446,7 +452,13 @@ impl App {
         }
     }
     fn start(&mut self, purpose: Purpose) {
-        if self.busy() {
+        if let Some(worker) = &self.worker {
+            if worker.kind == Kind::Scan && self.can_start() {
+                // Yield an optional catalog check to the requested media task.
+                self.pending_media = Some(purpose);
+                self.status = "Preparing download…".into();
+                worker.cancel.store(true, Ordering::Release);
+            }
             return;
         }
         let Some(tools) = dependencies::tools(&self.rows) else {
@@ -504,6 +516,10 @@ impl App {
         });
     }
     fn cancel(&mut self) {
+        if self.pending_media.take().is_some() {
+            self.status = "Download cancelled".into();
+            return;
+        }
         if self.updating() {
             return;
         }
@@ -654,7 +670,12 @@ impl App {
                         self.detail = d
                     }
                 }
-                Event::ToolState(rows) => self.rows = rows,
+                Event::ToolState(rows) => {
+                    self.rows = rows;
+                    if kind == Some(Kind::Scan) && self.ready() && self.pending_media.is_none() {
+                        self.status = "Ready to download".into();
+                    }
+                }
                 Event::Finished(s, ok) => {
                     self.worker = None;
                     if let Some(k) = kind {
@@ -674,7 +695,11 @@ impl App {
         }
         if self.worker.is_none() {
             if let Some(id) = self.close_after.take() {
+                self.pending_media = None;
                 return window::close(id);
+            }
+            if let Some(purpose) = self.pending_media.take() {
+                self.start(purpose);
             }
         }
         Task::none()
