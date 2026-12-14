@@ -55,9 +55,7 @@ fn discover_root(
     // Match WinForms: profiles.ini may point outside the browser's default root.
     if let Ok(file) = File::open(root.join("profiles.ini")) {
         let mut ini = String::new();
-        if file.take(1024 * 1024 + 1).read_to_string(&mut ini).is_ok()
-            && ini.len() <= 1024 * 1024
-        {
+        if file.take(1024 * 1024 + 1).read_to_string(&mut ini).is_ok() && ini.len() <= 1024 * 1024 {
             for section in ini.split('[').skip(1) {
                 let Some((header, contents)) = section.split_once(']') else {
                     continue;
@@ -114,18 +112,30 @@ pub fn discover() -> Vec<Profile> {
     } else if cfg!(target_os = "macos") {
         roots.extend([
             ("Firefox", home.join("Library/Application Support/Firefox")),
-            ("LibreWolf", home.join("Library/Application Support/LibreWolf")),
-            ("LibreWolf", home.join("Library/Application Support/librewolf")),
+            (
+                "LibreWolf",
+                home.join("Library/Application Support/LibreWolf"),
+            ),
+            (
+                "LibreWolf",
+                home.join("Library/Application Support/librewolf"),
+            ),
         ]);
     } else {
         roots.extend([
             ("Firefox", home.join(".mozilla/firefox")),
             ("Firefox", base.config_dir().join("mozilla/firefox")),
-            ("Firefox", home.join(".var/app/org.mozilla.firefox/.mozilla/firefox")),
+            (
+                "Firefox",
+                home.join(".var/app/org.mozilla.firefox/.mozilla/firefox"),
+            ),
             ("Firefox", home.join("snap/firefox/common/.mozilla/firefox")),
             ("LibreWolf", home.join(".librewolf")),
             ("LibreWolf", base.config_dir().join("librewolf")),
-            ("LibreWolf", home.join(".var/app/io.gitlab.librewolf-community/.librewolf")),
+            (
+                "LibreWolf",
+                home.join(".var/app/io.gitlab.librewolf-community/.librewolf"),
+            ),
         ]);
     }
     let mut seen = HashSet::new();
@@ -146,7 +156,11 @@ mod tests {
         let external = dir.path().join("custom");
         fs::create_dir_all(root.join("Profiles/local")).unwrap();
         fs::create_dir_all(&external).unwrap();
-        fs::write(root.join("Profiles/local/cookies.sqlite"), b"not a database").unwrap();
+        fs::write(
+            root.join("Profiles/local/cookies.sqlite"),
+            b"not a database",
+        )
+        .unwrap();
         fs::write(external.join("cookies.sqlite"), b"not a database").unwrap();
         fs::write(
             root.join("profiles.ini"),

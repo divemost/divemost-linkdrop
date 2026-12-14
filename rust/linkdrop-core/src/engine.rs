@@ -1039,7 +1039,12 @@ mod tests {
         let a = arguments(&r, "https://example.org/a", None, "default");
         assert!(!a.iter().any(|v| v == "--js-runtimes"));
         r.tools.runtime = Some(JsRuntime::Node("/tools/node".into()));
-        let a = arguments(&r, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", None, "default");
+        let a = arguments(
+            &r,
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            None,
+            "default",
+        );
         assert!(a
             .windows(2)
             .any(|w| w[0] == "--js-runtimes" && w[1] == "node:/tools/node"));

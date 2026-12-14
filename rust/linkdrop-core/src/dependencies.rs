@@ -581,11 +581,23 @@ pub fn missing_install_indices(rows: &[ToolStatus]) -> Vec<usize> {
 pub fn install_missing(tx: Sender) {
     let cancel = AtomicBool::new(false);
     let Some((manager, executable)) = package_updates::install_manager() else {
-        engine::send(&tx, Event::Finished("No supported installer found. Install the missing tools manually.".into(), false));
+        engine::send(
+            &tx,
+            Event::Finished(
+                "No supported installer found. Install the missing tools manually.".into(),
+                false,
+            ),
+        );
         return;
     };
     if !matches!(package_recovery_required(), Ok(false)) {
-        engine::send(&tx, Event::Finished("Package recovery required — no installation started.".into(), false));
+        engine::send(
+            &tx,
+            Event::Finished(
+                "Package recovery required — no installation started.".into(),
+                false,
+            ),
+        );
         return;
     }
     let rows = scan_rows(&tx, &cancel, None);
@@ -600,7 +612,8 @@ pub fn install_missing(tx: Sender) {
         if index == 2 && probe(3, &cancel).usable {
             continue;
         }
-        if package_updates::already_registered(manager, &executable, index, &cancel) != Some(false) {
+        if package_updates::already_registered(manager, &executable, index, &cancel) != Some(false)
+        {
             engine::log(&tx, format!("{}: installation already registered or status unknown; repair or check manually.", SPECS[index].0));
             all_ok = false;
             continue;
@@ -617,8 +630,17 @@ pub fn install_missing(tx: Sender) {
             all_ok = false;
             break;
         }
-        engine::send(&tx, Event::Status(format!("Installing {} with {}…", SPECS[index].0, manager.name())));
-        let result = engine::run_package_process(&executable, &args, |line| engine::log(&tx, line.to_owned()));
+        engine::send(
+            &tx,
+            Event::Status(format!(
+                "Installing {} with {}…",
+                SPECS[index].0,
+                manager.name()
+            )),
+        );
+        let result = engine::run_package_process(&executable, &args, |line| {
+            engine::log(&tx, line.to_owned())
+        });
         // A completed, nonzero installer exit is a reported failure, not an
         // ongoing installer. An unverified process leaves the recovery marker.
         match result {
@@ -628,7 +650,13 @@ pub fn install_missing(tx: Sender) {
                     break;
                 }
                 if !result.success {
-                    engine::log(&tx, format!("{} installation failed: exit {:?}", SPECS[index].0, result.exit_code));
+                    engine::log(
+                        &tx,
+                        format!(
+                            "{} installation failed: exit {:?}",
+                            SPECS[index].0, result.exit_code
+                        ),
+                    );
                     all_ok = false;
                     break;
                 }
@@ -639,21 +667,41 @@ pub fn install_missing(tx: Sender) {
             }
         }
         if !probe(index, &cancel).usable {
-            engine::log(&tx, format!("{} installed but not verified; check the installation or restart Linkdrop.", SPECS[index].0));
+            engine::log(
+                &tx,
+                format!(
+                    "{} installed but not verified; check the installation or restart Linkdrop.",
+                    SPECS[index].0
+                ),
+            );
             all_ok = false;
         }
     }
     if !matches!(package_recovery_required(), Ok(false)) {
         engine::send(&tx, Event::ToolState(empty()));
-        engine::send(&tx, Event::Finished("Installation not verified — finish the installer, then restart Linkdrop.".into(), false));
+        engine::send(
+            &tx,
+            Event::Finished(
+                "Installation not verified — finish the installer, then restart Linkdrop.".into(),
+                false,
+            ),
+        );
         return;
     }
     let rows = scan_rows(&tx, &cancel, None);
     let ready = tools(&rows).is_some();
-    engine::send(&tx, Event::Finished(
-        if all_ok && ready { "Dependencies ready" } else { "Installation incomplete — review dependency details" }.into(),
-        all_ok && ready,
-    ));
+    engine::send(
+        &tx,
+        Event::Finished(
+            if all_ok && ready {
+                "Dependencies ready"
+            } else {
+                "Installation incomplete — review dependency details"
+            }
+            .into(),
+            all_ok && ready,
+        ),
+    );
 }
 
 pub fn upgrade(tx: Sender, index: usize, expected: Package) {
@@ -932,7 +980,10 @@ mod tests {
         assert_eq!(resolved.ffmpeg, PathBuf::from("ffmpeg"));
         assert!(matches!(resolved.runtime, Some(JsRuntime::Deno(_))));
         rows[2].usable = false;
-        assert!(matches!(tools(&rows).unwrap().runtime, Some(JsRuntime::Node(_))));
+        assert!(matches!(
+            tools(&rows).unwrap().runtime,
+            Some(JsRuntime::Node(_))
+        ));
         rows[3].usable = false;
         assert!(tools(&rows).unwrap().runtime.is_none());
         assert!(runtime_supported("22.0.0", (22, 0, 0)));

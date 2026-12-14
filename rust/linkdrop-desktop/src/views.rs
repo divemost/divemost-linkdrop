@@ -2,13 +2,13 @@
 //! Presentation only: render the current application state and emit messages.
 
 use super::{rgb, App, Message, Page, CONTENT};
-use linkdrop_core::dependencies;
 use iced::alignment::Horizontal;
 use iced::widget::{
     button, checkbox, column, container, image, pick_list, progress_bar, row, scrollable, space,
     text, text_input, Column,
 };
 use iced::{Border, Color, Element, Length, Theme};
+use linkdrop_core::dependencies;
 use std::collections::VecDeque;
 
 const GEAR_DARK: &[u8] = include_bytes!("../assets/gear-dark.png");
@@ -371,8 +371,8 @@ impl App {
                         self.chevrons[usize::from(self.dark()) * 2 + usize::from(self.details)]
                             .clone()
                     )
-                        .width(16)
-                        .height(16),
+                    .width(16)
+                    .height(16),
                     text("Download details").size(14)
                 ]
                 .spacing(8)
@@ -412,7 +412,13 @@ impl App {
                 } else if !self.ready() {
                     "Required dependencies need attention".into()
                 } else {
-                    let updates = self.rows.iter().filter(|row| row.update == linkdrop_core::package_updates::Update::Available).count();
+                    let updates = self
+                        .rows
+                        .iter()
+                        .filter(|row| {
+                            row.update == linkdrop_core::package_updates::Update::Available
+                        })
+                        .count();
                     if updates > 0 {
                         format!("{updates} dependency update(s) available")
                     } else {
@@ -631,7 +637,10 @@ impl App {
                 );
             }
             let mut controls = row![];
-            if t.package.as_ref().is_some_and(|p| linkdrop_core::package_updates::upgrade_args(p).is_some()) {
+            if t.package
+                .as_ref()
+                .is_some_and(|p| linkdrop_core::package_updates::upgrade_args(p).is_some())
+            {
                 controls = controls.push(fixed_action(
                     "Update",
                     (!self.busy() && t.update == linkdrop_core::package_updates::Update::Available)

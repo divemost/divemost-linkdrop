@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+mod browser_profiles;
 #[cfg(target_os = "linux")]
 mod linux_theme;
-mod browser_profiles;
 mod settings;
 mod views;
 use iced::widget::image;
@@ -560,7 +560,10 @@ impl App {
             && !self.settings.setup_complete
             && !self.initial_install_attempted
             && self.close_after.is_none()
-            && self.rows.iter().all(|row| row.status != "Checking…" && row.status != "Check cancelled")
+            && self
+                .rows
+                .iter()
+                .all(|row| row.status != "Checking…" && row.status != "Check cancelled")
             && !dependencies::missing_install_indices(&self.rows).is_empty()
             && linkdrop_core::package_updates::install_manager().is_some()
         {

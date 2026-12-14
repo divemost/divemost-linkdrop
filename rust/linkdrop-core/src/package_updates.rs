@@ -149,7 +149,12 @@ fn brew_owner(i: usize, path: &Path, cancel: &AtomicBool) -> Option<Package> {
 }
 #[cfg(windows)]
 fn winget_owner(i: usize, path: &Path, cancel: &AtomicBool) -> Option<Package> {
-    let id = ["yt-dlp.yt-dlp", "Gyan.FFmpeg", "DenoLand.Deno", "OpenJS.NodeJS.LTS"][i];
+    let id = [
+        "yt-dlp.yt-dlp",
+        "Gyan.FFmpeg",
+        "DenoLand.Deno",
+        "OpenJS.NodeJS.LTS",
+    ][i];
     let actual = std::fs::canonicalize(path).ok()?;
     let mut roots = Vec::new();
     if let Some(p) = std::env::var_os("LOCALAPPDATA") {
@@ -266,9 +271,24 @@ fn linux_owner(i: usize, path: &Path, cancel: &AtomicBool) -> Option<Package> {
     // package when the chosen tool comes from pipx, a shim, or a custom path.
     let actual_str = actual.to_str()?;
     let candidates: &[(Manager, &str, &str, &[&str])] = &[
-        (Manager::Apt, "apt-cache", "dpkg-query", &["yt-dlp", "ffmpeg", "deno", "nodejs"]),
-        (Manager::Dnf, "dnf", "rpm", &["yt-dlp", "ffmpeg", "deno", "nodejs"]),
-        (Manager::Pacman, "pacman", "pacman", &["yt-dlp", "ffmpeg", "deno", "nodejs"]),
+        (
+            Manager::Apt,
+            "apt-cache",
+            "dpkg-query",
+            &["yt-dlp", "ffmpeg", "deno", "nodejs"],
+        ),
+        (
+            Manager::Dnf,
+            "dnf",
+            "rpm",
+            &["yt-dlp", "ffmpeg", "deno", "nodejs"],
+        ),
+        (
+            Manager::Pacman,
+            "pacman",
+            "pacman",
+            &["yt-dlp", "ffmpeg", "deno", "nodejs"],
+        ),
     ];
     for &(manager, command, query, ids) in candidates {
         let Some(executable) = dependencies::find(command) else {
@@ -298,7 +318,10 @@ fn linux_owner(i: usize, path: &Path, cancel: &AtomicBool) -> Option<Package> {
         let id = if !owned
             && manager == Manager::Dnf
             && i == 1
-            && result.captured.iter().any(|line| line.trim() == "ffmpeg-free")
+            && result
+                .captured
+                .iter()
+                .any(|line| line.trim() == "ffmpeg-free")
         {
             "ffmpeg-free"
         } else if owned {
@@ -318,8 +341,12 @@ fn linux_owner(i: usize, path: &Path, cancel: &AtomicBool) -> Option<Package> {
 }
 
 fn apt_versions(lines: &[String]) -> Option<(&str, &str)> {
-    let installed = lines.iter().find_map(|s| s.trim().strip_prefix("Installed: "))?;
-    let candidate = lines.iter().find_map(|s| s.trim().strip_prefix("Candidate: "))?;
+    let installed = lines
+        .iter()
+        .find_map(|s| s.trim().strip_prefix("Installed: "))?;
+    let candidate = lines
+        .iter()
+        .find_map(|s| s.trim().strip_prefix("Candidate: "))?;
     if installed == "(none)" || candidate == "(none)" {
         return None;
     }
@@ -329,7 +356,8 @@ fn apt_versions(lines: &[String]) -> Option<(&str, &str)> {
 fn native_check(p: &Package, cancel: &AtomicBool) -> Update {
     match p.manager {
         Manager::Apt => {
-            let Some(result) = run(&p.executable, &["policy", p.id], cancel).filter(|r| r.success) else {
+            let Some(result) = run(&p.executable, &["policy", p.id], cancel).filter(|r| r.success)
+            else {
                 return Update::Unknown;
             };
             let Some((installed, candidate)) = apt_versions(&result.captured) else {
@@ -341,7 +369,11 @@ fn native_check(p: &Package, cancel: &AtomicBool) -> Update {
             let Some(dpkg) = dependencies::find("dpkg") else {
                 return Update::Unknown;
             };
-            match run(&dpkg, &["--compare-versions", candidate, "gt", installed], cancel) {
+            match run(
+                &dpkg,
+                &["--compare-versions", candidate, "gt", installed],
+                cancel,
+            ) {
                 Some(r) if r.success => Update::Available,
                 Some(r) if r.verified && r.exit_code == Some(1) => Update::NoneReported,
                 _ => Update::Unknown,
@@ -349,7 +381,11 @@ fn native_check(p: &Package, cancel: &AtomicBool) -> Update {
         }
         Manager::Dnf => {
             // Use existing metadata; do not refresh all repositories on startup.
-            match run(&p.executable, &["-q", "--cacheonly", "check-update", p.id], cancel) {
+            match run(
+                &p.executable,
+                &["-q", "--cacheonly", "check-update", p.id],
+                cancel,
+            ) {
                 Some(r) if r.verified && r.exit_code == Some(100) => Update::Available,
                 Some(r) if r.success => Update::NoneReported,
                 _ => Update::Unknown,
@@ -358,8 +394,17 @@ fn native_check(p: &Package, cancel: &AtomicBool) -> Update {
         Manager::Pacman => {
             // Read only: no refresh or partial upgrade.
             match run(&p.executable, &["-Qu", p.id], cancel) {
-                Some(r) if r.success && r.captured.iter().any(|s| s.split_whitespace().next() == Some(p.id)) => Update::Available,
-                Some(r) if r.verified && r.exit_code == Some(1) && r.captured.is_empty() => Update::NoneReported,
+                Some(r)
+                    if r.success
+                        && r.captured
+                            .iter()
+                            .any(|s| s.split_whitespace().next() == Some(p.id)) =>
+                {
+                    Update::Available
+                }
+                Some(r) if r.verified && r.exit_code == Some(1) && r.captured.is_empty() => {
+                    Update::NoneReported
+                }
                 _ => Update::Unknown,
             }
         }
@@ -452,7 +497,13 @@ pub fn install_args(manager: Manager, index: usize) -> Option<Vec<String>> {
         Manager::WinGet => vec![
             "install",
             "--id",
-            *["yt-dlp.yt-dlp", "Gyan.FFmpeg", "DenoLand.Deno", "OpenJS.NodeJS.LTS"].get(index)?,
+            *[
+                "yt-dlp.yt-dlp",
+                "Gyan.FFmpeg",
+                "DenoLand.Deno",
+                "OpenJS.NodeJS.LTS",
+            ]
+            .get(index)?,
             "--exact",
             "--source",
             "winget",
@@ -462,20 +513,41 @@ pub fn install_args(manager: Manager, index: usize) -> Option<Vec<String>> {
             "--accept-package-agreements",
             "--disable-interactivity",
         ],
-        Manager::Homebrew => vec![
-            "install",
-            *["yt-dlp", "ffmpeg", "deno", "node"].get(index)?,
-        ],
+        Manager::Homebrew => vec!["install", *["yt-dlp", "ffmpeg", "deno", "node"].get(index)?],
         _ => return None,
     };
     Some(args.into_iter().map(str::to_owned).collect())
 }
 
-pub fn already_registered(manager: Manager, path: &Path, index: usize, cancel: &AtomicBool) -> Option<bool> {
+pub fn already_registered(
+    manager: Manager,
+    path: &Path,
+    index: usize,
+    cancel: &AtomicBool,
+) -> Option<bool> {
     match manager {
         Manager::WinGet => {
-            let id = *["yt-dlp.yt-dlp", "Gyan.FFmpeg", "DenoLand.Deno", "OpenJS.NodeJS.LTS"].get(index)?;
-            let r = run(path, &["list", "--id", id, "--exact", "--source", "winget", "--accept-source-agreements", "--disable-interactivity"], cancel)?;
+            let id = *[
+                "yt-dlp.yt-dlp",
+                "Gyan.FFmpeg",
+                "DenoLand.Deno",
+                "OpenJS.NodeJS.LTS",
+            ]
+            .get(index)?;
+            let r = run(
+                path,
+                &[
+                    "list",
+                    "--id",
+                    id,
+                    "--exact",
+                    "--source",
+                    "winget",
+                    "--accept-source-agreements",
+                    "--disable-interactivity",
+                ],
+                cancel,
+            )?;
             if r.success && winget_installed(&r.captured, id) {
                 Some(true)
             } else if r.verified && r.exit_code.map(|v| v as u32) == Some(0x8a150014) {
