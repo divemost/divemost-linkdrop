@@ -1,7 +1,7 @@
 name: Rust Linux development
 on:
   push:
-    branches: ['review/rust-ui-deps']
+    branches: ['review/rust-maximized-ui']
     paths: ['rust/**', '.github/workflows/rust-linux-dev.yml']
   workflow_dispatch:
 permissions:
@@ -28,8 +28,8 @@ jobs:
             ffmpeg python3-venv
       - name: Install pinned Rust toolchain
         run: rustup toolchain install 1.100.1 --profile minimal --component rustfmt
-      - name: Normalize candidate formatting
-        run: cargo +1.100.1 fmt --manifest-path rust/Cargo.toml --all
+      - name: Verify formatting
+        run: cargo +1.100.1 fmt --manifest-path rust/Cargo.toml --all -- --check
       - name: Test core including native Linux process cancellation
         run: cargo +1.100.1 test --locked --manifest-path rust/Cargo.toml --workspace
       - name: Build native Linux desktop
