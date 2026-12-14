@@ -2,6 +2,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #[cfg(target_os = "linux")]
 mod linux_theme;
+mod browser_profiles;
 mod settings;
 mod views;
 use iced::widget::image;
@@ -84,6 +85,8 @@ enum Message {
     Theme(String),
     SignIn(String),
     Credential(String),
+    SelectProfile(browser_profiles::Profile),
+    RefreshProfiles,
     BrowseCredential,
     PickCredential(Option<PathBuf>),
     Client(String),
@@ -105,6 +108,7 @@ struct App {
     _lock: Arc<std::fs::File>,
     settings: Settings,
     draft: Settings,
+    profiles: Vec<browser_profiles::Profile>,
     page: Page,
     tab: usize,
     links: String,
@@ -140,6 +144,7 @@ impl App {
             _lock: lock,
             folder: settings.folder.clone(),
             draft: settings.clone(),
+            profiles: Vec::new(),
             settings,
             page: if first {
                 Page::Dependencies
@@ -296,6 +301,14 @@ impl App {
         self.launch(Kind::Update, move |tx, _| {
             dependencies::upgrade(tx, index, package)
         });
+    }
+    fn refresh_profiles(&mut self) {
+        self.profiles = browser_profiles::discover();
+        if self.draft.sign_in == "Use my browser" && self.draft.credential_path.is_empty() {
+            if let Some(profile) = self.profiles.first() {
+                self.draft.credential_path = profile.path.to_string_lossy().into_owned();
+            }
+        }
     }
     fn auth(&self) -> Option<Auth> {
         if self.settings.credential_path.is_empty() {
@@ -671,6 +684,9 @@ impl App {
             Message::Tab(i) => {
                 self.tab = i;
                 self.detail.clear();
+                if i == 1 {
+                    self.refresh_profiles();
+                }
             }
             Message::Theme(s) => self.draft.theme = s,
             Message::SignIn(s) => {
@@ -678,6 +694,13 @@ impl App {
                     self.draft.credential_path.clear();
                 }
                 self.draft.sign_in = s;
+                if self.draft.sign_in == "Use my browser" {
+                    self.refresh_profiles();
+                }
+            }
+            Message::RefreshProfiles => self.refresh_profiles(),
+            Message::SelectProfile(profile) => {
+                self.draft.credential_path = profile.path.to_string_lossy().into_owned();
             }
             Message::Credential(s) => self.draft.credential_path = s,
             Message::BrowseCredential => {

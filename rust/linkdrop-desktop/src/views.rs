@@ -323,7 +323,7 @@ impl App {
         };
         let mut layout = column![
             title,
-            text("Save video or audio from supported websites. YouTube sign-in is optional.")
+            text("Save video or audio from supported websites. Cookies are optional.")
                 .size(13)
                 .color(self.muted()),
             text("Video links (separate with commas)").size(15),
@@ -423,6 +423,36 @@ impl App {
                     selector(SIGNIN, &self.draft.sign_in, Message::SignIn),
                     muted,
                 ));
+                if self.draft.sign_in == "Use my browser" {
+                    let selected = self
+                        .profiles
+                        .iter()
+                        .find(|p| p.path == std::path::Path::new(&self.draft.credential_path))
+                        .cloned();
+                    content = content.push(setting_row(
+                        "Detected profiles",
+                        "Firefox and LibreWolf — choose your browser profile.",
+                        pick_list(self.profiles.clone(), selected, Message::SelectProfile)
+                            .placeholder("No profile selected")
+                            .width(Length::Fill)
+                            .padding(8)
+                            .into(),
+                        muted,
+                    ));
+                    content = content.push(fixed_action(
+                        "Refresh profiles",
+                        Some(Message::RefreshProfiles),
+                        false,
+                        150.,
+                    ));
+                    if self.profiles.is_empty() {
+                        content = content.push(
+                            text("No supported profiles found. Browse to a profile manually.")
+                                .size(13)
+                                .color(muted),
+                        );
+                    }
+                }
                 if self.draft.sign_in != "No sign-in fallback" {
                     content = content.push(
                         text(if self.draft.sign_in == "Use my browser" {
@@ -503,7 +533,7 @@ impl App {
         }
         let tabs = row![
             section_action("General", Message::Tab(0), self.tab == 0, 125.),
-            section_action("YouTube sign-in", Message::Tab(1), self.tab == 1, 155.),
+            section_action("Cookies & sign-in", Message::Tab(1), self.tab == 1, 155.),
             section_action("Advanced", Message::Tab(2), self.tab == 2, 125.)
         ]
         .spacing(8);
@@ -528,8 +558,19 @@ impl App {
                 "yt-dlp" => "https://github.com/yt-dlp/yt-dlp",
                 "ffmpeg" => "https://github.com/FFmpeg/FFmpeg",
                 "deno" => "https://github.com/denoland/deno",
+                "node" => "https://github.com/nodejs/node",
                 _ => continue,
             };
+            // Show the detected runtime(s), or one recommended option if neither works.
+            if t.id == "node" && t.path.is_none() {
+                continue;
+            }
+            if t.id == "deno"
+                && t.path.is_none()
+                && self.rows.get(3).is_some_and(|node| node.usable)
+            {
+                continue;
+            }
             let status_color = if t.usable {
                 rgb(if self.dark() { 0x60d8c5 } else { 0x00645b })
             } else {

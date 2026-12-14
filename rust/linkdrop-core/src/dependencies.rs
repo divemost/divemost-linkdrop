@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Discover user-installed tools automatically; update via their verified package manager.
 use crate::{
-    engine::{self, Event, Sender, Tools},
+    engine::{self, Event, JsRuntime, Sender, Tools},
     package_updates::{self, Package, Update},
     trust,
 };
@@ -26,10 +26,11 @@ pub struct ToolStatus {
     pub package: Option<Package>,
     pub update: Update,
 }
-const SPECS: [(&str, &str, &str); 3] = [
+const SPECS: [(&str, &str, &str); 4] = [
     ("yt-dlp", "yt-dlp", "--version"),
     ("FFmpeg", "ffmpeg", "-version"),
     ("Deno", "deno", "--version"),
+    ("Node.js", "node", "--version"),
 ];
 fn executable(name: &str) -> String {
     if cfg!(windows) {
@@ -140,10 +141,13 @@ pub(crate) fn candidates(name: &str) -> Vec<PathBuf> {
         if let Some(local) = std::env::var_os("LOCALAPPDATA") {
             let local = PathBuf::from(local);
             dirs.push(local.join("Microsoft/WinGet/Links"));
+            dirs.push(local.join("Microsoft/WindowsApps"));
             dirs.push(local.join("Programs"));
         }
         if let Some(p) = std::env::var_os("ProgramFiles") {
-            dirs.push(PathBuf::from(p).join("WinGet/Links"));
+            let p = PathBuf::from(p);
+            dirs.push(p.join("WinGet/Links"));
+            dirs.push(p.join("nodejs"));
         }
         if let Some(p) = std::env::var_os("ChocolateyInstall") {
             dirs.push(PathBuf::from(p).join("bin"));
@@ -210,7 +214,7 @@ pub fn find(name: &str) -> Option<PathBuf> {
         .find(|p| trust::validate(p).is_ok())
 }
 // Minimum Deno version required by the current yt-dlp EJS runtime.
-fn deno_supported(version: &str) -> bool {
+fn runtime_supported(version: &str, minimum: (u32, u32, u32)) -> bool {
     let Some(core) = version.split('+').next() else {
         return false;
     };
@@ -225,7 +229,7 @@ fn deno_supported(version: &str) -> bool {
             numbers.next()?.parse::<u32>().ok()?,
         ))
     })();
-    parsed.is_some_and(|v| v >= (2, 3, 0)) && numbers.next().is_none()
+    parsed.is_some_and(|v| v >= minimum) && numbers.next().is_none()
 }
 fn table_has(lines: &[String], name: &str) -> bool {
     lines.iter().any(|line| {
@@ -278,7 +282,8 @@ fn probe_path(i: usize, path: &Path, cancel: &AtomicBool) -> Option<String> {
                 .strip_prefix("ffmpeg version ")?
                 .split_whitespace()
                 .next()?,
-            _ => s.strip_prefix("deno ")?.split_whitespace().next()?,
+            2 => s.strip_prefix("deno ")?.split_whitespace().next()?,
+            _ => s.trim().strip_prefix('v')?,
         };
         if v.is_empty() || !v.bytes().any(|b| b.is_ascii_digit()) {
             None
@@ -310,7 +315,9 @@ fn probe_path(i: usize, path: &Path, cancel: &AtomicBool) -> Option<String> {
             return None;
         }
     }
-    if i == 2 && !deno_supported(&version) {
+    if (i == 2 && !runtime_supported(&version, (2, 3, 0)))
+        || (i == 3 && !runtime_supported(&version, (22, 0, 0)))
+    {
         return None;
     }
     if i == 1 {
@@ -393,16 +400,23 @@ fn probe_candidates(i: usize, paths: Vec<PathBuf>, cancel: &AtomicBool) -> ToolS
 }
 
 pub fn tools(rows: &[ToolStatus]) -> Option<Tools> {
-    let [ytdlp, ffmpeg, deno] = rows else {
+    let [ytdlp, ffmpeg, deno, node] = rows else {
         return None;
     };
-    if !rows.iter().all(|tool| tool.usable) {
+    if !ytdlp.usable || !ffmpeg.usable {
         return None;
     }
+    let runtime = if deno.usable {
+        deno.path.clone().map(JsRuntime::Deno)
+    } else if node.usable {
+        node.path.clone().map(JsRuntime::Node)
+    } else {
+        None
+    };
     Some(Tools {
         ytdlp: ytdlp.path.clone()?,
         ffmpeg: ffmpeg.path.clone()?,
-        deno: deno.path.clone()?,
+        runtime,
     })
 }
 // A post-update check must inspect the original discovery path, not silently
@@ -735,7 +749,7 @@ mod tests {
     #[test]
     fn deno_minimum_version() {
         for v in ["2.3.0", "2.3.1", "3.0.0", "2.4.0+build"] {
-            assert!(deno_supported(v), "{v}");
+            assert!(runtime_supported(v, (2, 3, 0)), "{v}");
         }
         for v in [
             "1.99.0",
@@ -745,7 +759,7 @@ mod tests {
             "2.3.0.extra",
             "unknown",
         ] {
-            assert!(!deno_supported(v), "{v}");
+            assert!(!runtime_supported(v, (2, 3, 0)), "{v}");
         }
     }
     #[test]
@@ -806,7 +820,7 @@ mod tests {
     }
 
     #[test]
-    fn ready_tools_require_all_three_paths() {
+    fn required_tools_and_optional_runtime() {
         let mut rows = empty();
         for row in &mut rows {
             row.usable = true;
@@ -815,7 +829,13 @@ mod tests {
         let resolved = tools(&rows).unwrap();
         assert_eq!(resolved.ytdlp, PathBuf::from("yt-dlp"));
         assert_eq!(resolved.ffmpeg, PathBuf::from("ffmpeg"));
-        assert_eq!(resolved.deno, PathBuf::from("deno"));
+        assert!(matches!(resolved.runtime, Some(JsRuntime::Deno(_))));
+        rows[2].usable = false;
+        assert!(matches!(tools(&rows).unwrap().runtime, Some(JsRuntime::Node(_))));
+        rows[3].usable = false;
+        assert!(tools(&rows).unwrap().runtime.is_none());
+        assert!(runtime_supported("22.0.0", (22, 0, 0)));
+        assert!(!runtime_supported("20.19.0", (22, 0, 0)));
         assert!(tools(&rows[..2]).is_none());
         rows[1].path = None;
         assert!(tools(&rows).is_none());

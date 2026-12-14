@@ -77,7 +77,7 @@ fn within(path: &Path, root: &Path) -> bool {
 }
 #[cfg(unix)]
 fn brew_owner(i: usize, path: &Path, cancel: &AtomicBool) -> Option<Package> {
-    let id = ["yt-dlp", "ffmpeg", "deno"][i];
+    let id = ["yt-dlp", "ffmpeg", "deno", "node"][i];
     for brew in dependencies::candidates("brew") {
         // Resolve the formula cellar using the *same* brew installation that
         // will execute the upgrade, including nonstandard prefixes.
@@ -143,7 +143,7 @@ fn brew_owner(i: usize, path: &Path, cancel: &AtomicBool) -> Option<Package> {
 }
 #[cfg(windows)]
 fn winget_owner(i: usize, path: &Path, cancel: &AtomicBool) -> Option<Package> {
-    let id = ["yt-dlp.yt-dlp", "Gyan.FFmpeg", "DenoLand.Deno"][i];
+    let id = ["yt-dlp.yt-dlp", "Gyan.FFmpeg", "DenoLand.Deno", "OpenJS.NodeJS.LTS"][i];
     let actual = std::fs::canonicalize(path).ok()?;
     let mut roots = Vec::new();
     if let Some(p) = std::env::var_os("LOCALAPPDATA") {
@@ -185,6 +185,7 @@ fn winget_owner(i: usize, path: &Path, cancel: &AtomicBool) -> Option<Package> {
             "winget",
             "--scope",
             scope,
+            "--accept-source-agreements",
             "--disable-interactivity",
         ],
         cancel,
@@ -215,7 +216,6 @@ pub fn owner(i: usize, path: &Path, cancel: &AtomicBool) -> Option<Package> {
         None
     }
 }
-#[cfg(any(windows, test))]
 fn winget_installed(lines: &[String], id: &str) -> bool {
     // Match a package table row, not a warning mentioning the package ID.
     lines.iter().any(|s| {
@@ -264,7 +264,7 @@ pub fn check(p: &Package, cancel: &AtomicBool) -> Update {
                 "winget",
                 "--scope",
                 scope,
-                "--upgrade-available",
+                "--accept-source-agreements",
                 "--disable-interactivity",
             ]
         }
@@ -277,6 +277,8 @@ pub fn check(p: &Package, cancel: &AtomicBool) -> Update {
         Manager::WinGet => {
             if winget_available(&r.captured, p.id) {
                 Update::Available
+            } else if winget_installed(&r.captured, p.id) {
+                Update::NoneReported
             } else {
                 Update::Unknown
             }
@@ -303,6 +305,8 @@ pub fn upgrade_args(p: &Package) -> Option<Vec<String>> {
             "winget",
             "--scope",
             p.scope?,
+            "--accept-source-agreements",
+            "--accept-package-agreements",
             "--disable-interactivity",
         ],
         Manager::Homebrew => vec!["upgrade", "--formula", p.id],
@@ -389,6 +393,8 @@ mod tests {
                 "winget",
                 "--scope",
                 "user",
+                "--accept-source-agreements",
+                "--accept-package-agreements",
                 "--disable-interactivity"
             ]
         );

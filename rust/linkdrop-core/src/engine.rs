@@ -68,7 +68,25 @@ impl Default for Media {
 pub struct Tools {
     pub ytdlp: PathBuf,
     pub ffmpeg: PathBuf,
-    pub deno: PathBuf,
+    pub runtime: Option<JsRuntime>,
+}
+#[derive(Debug, Clone)]
+pub enum JsRuntime {
+    Deno(PathBuf),
+    Node(PathBuf),
+}
+impl JsRuntime {
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Deno(path) | Self::Node(path) => path,
+        }
+    }
+    fn argument(&self) -> String {
+        match self {
+            Self::Deno(path) => format!("deno:{}", path.display()),
+            Self::Node(path) => format!("node:{}", path.display()),
+        }
+    }
 }
 #[derive(Debug, Clone)]
 pub enum Auth {
@@ -237,7 +255,10 @@ pub fn arguments(r: &Request, link: &str, auth: Option<&Auth>, client: &str) -> 
     .iter()
     .map(|s| s.to_string())
     .collect();
-    a.extend(["--ffmpeg-location".into(),r.tools.ffmpeg.parent().unwrap_or(&r.tools.ffmpeg).to_string_lossy().into_owned(),"--js-runtimes".into(),format!("deno:{}",r.tools.deno.display()),"-P".into(),r.target.to_string_lossy().into_owned(),"-o".into(),r.media.output_template(link),"--progress-template".into(),"download:LINKDROP:%(progress._percent_str)s | %(progress._speed_str)s | ETA %(progress._eta_str)s".into()]);
+    a.extend(["--ffmpeg-location".into(),r.tools.ffmpeg.parent().unwrap_or(&r.tools.ffmpeg).to_string_lossy().into_owned(),"-P".into(),r.target.to_string_lossy().into_owned(),"-o".into(),r.media.output_template(link),"--progress-template".into(),"download:LINKDROP:%(progress._percent_str)s | %(progress._speed_str)s | ETA %(progress._eta_str)s".into()]);
+    if let Some(runtime) = &r.tools.runtime {
+        a.extend(["--js-runtimes".into(), runtime.argument()]);
+    }
     if youtube {
         match auth {
             Some(Auth::FirefoxProfile(_)) => {} // Only Prepared may convert a profile into a scoped cookie file.
@@ -816,9 +837,14 @@ pub fn run_batch(mut r: Request, tx: Sender, cancel: Arc<AtomicBool>) {
                 // Check that selected tools still exist before opening browser credentials.
                 let ffprobe = crate::dependencies::sibling_ffprobe(&r.tools.ffmpeg)
                     .ok_or("Invalid FFmpeg directory.")?;
-                for path in [&r.tools.ytdlp, &r.tools.ffmpeg, &ffprobe, &r.tools.deno] {
+                for path in [&r.tools.ytdlp, &r.tools.ffmpeg, &ffprobe] {
                     crate::trust::validate(path).map_err(|_| {
                         "Dependency missing or unusable. Recheck Manage dependencies."
+                    })?;
+                }
+                if let Some(runtime) = &r.tools.runtime {
+                    crate::trust::validate(runtime.path()).map_err(|_| {
+                        "JavaScript runtime missing or unusable. Recheck Manage dependencies."
                     })?;
                 }
                 let prepared = if active_auth {
@@ -983,7 +1009,7 @@ mod tests {
             tools: Tools {
                 ytdlp: "yt-dlp".into(),
                 ffmpeg: "/tools/ffmpeg".into(),
-                deno: "/tools/deno".into(),
+                runtime: Some(JsRuntime::Deno("/tools/deno".into())),
             },
             auth: None,
             alternative_clients: true,
@@ -1002,6 +1028,18 @@ mod tests {
             .any(|v| v == "--cookies-from-browser" || v == "--extractor-args"));
         assert_eq!(a[a.len() - 2], "--");
         assert_eq!(a.last().unwrap(), "https://example.org/a?x=1&z=2");
+    }
+    #[test]
+    fn optional_runtime_arguments() {
+        let mut r = request();
+        r.tools.runtime = None;
+        let a = arguments(&r, "https://example.org/a", None, "default");
+        assert!(!a.iter().any(|v| v == "--js-runtimes"));
+        r.tools.runtime = Some(JsRuntime::Node("/tools/node".into()));
+        let a = arguments(&r, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", None, "default");
+        assert!(a
+            .windows(2)
+            .any(|w| w[0] == "--js-runtimes" && w[1] == "node:/tools/node"));
     }
     #[test]
     fn final_path_requested_only_for_downloads() {
