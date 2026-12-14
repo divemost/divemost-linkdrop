@@ -154,7 +154,7 @@ with tempfile.TemporaryDirectory(prefix="linkdrop-linux-test-") as directory:
         # Maximize the actual window and inspect both disclosure states.
         # The compact content is centered inside the larger viewport.
         activate(win)
-        x("key", "alt+F10")
+        cmd("wmctrl", "-ir", hex(int(win)), "-b", "add,maximized_vert,maximized_horz")
         wait_for("maximized window", lambda: geometry(win)[0] > width)
         wide, tall = geometry(win)
         capture(win, "06-maximized-collapsed")
@@ -165,7 +165,7 @@ with tempfile.TemporaryDirectory(prefix="linkdrop-linux-test-") as directory:
         click(win, left + 95, 372)
         capture(win, "08-maximized-recollapsed")
         # Return to normal size before continuing the existing settings test.
-        x("key", "alt+F10")
+        cmd("wmctrl", "-ir", hex(int(win)), "-b", "remove,maximized_vert,maximized_horz")
         wait_for("restored window", lambda: geometry(win)[0] == width)
         click(win, width - 43, 45)
         capture(win, "03-settings")
