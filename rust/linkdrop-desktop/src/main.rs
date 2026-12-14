@@ -351,8 +351,17 @@ impl App {
     }
     fn refresh_profiles(&mut self) {
         self.profiles = browser_profiles::discover();
-        if self.draft.sign_in == "Use my browser" && self.draft.credential_path.is_empty() {
-            if let Some(profile) = self.profiles.first() {
+        if self.draft.sign_in == "Use my browser" {
+            let selected = std::fs::canonicalize(&self.draft.credential_path).ok();
+            let profile = if self.draft.credential_path.is_empty() {
+                self.profiles.first()
+            } else {
+                self.profiles.iter().find(|p| {
+                    selected.is_some() && std::fs::canonicalize(&p.path).ok() == selected
+                })
+            };
+            if let Some(profile) = profile {
+                // Keep the readable original path, not a Win32 extended-length prefix.
                 self.draft.credential_path = profile.path.to_string_lossy().into_owned();
             }
         }

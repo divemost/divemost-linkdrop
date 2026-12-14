@@ -19,7 +19,13 @@ impl std::fmt::Display for Profile {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("Profile");
-        write!(f, "{} — {}", self.browser, name)
+        let readable = name
+            .split_once('.')
+            .filter(|(prefix, _)| prefix.len() == 8 && prefix.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .map_or(name, |(_, suffix)| suffix);
+        let short: String = readable.chars().take(17).collect();
+        let ellipsis = if readable.chars().count() > 17 { "…" } else { "" };
+        write!(f, "{} — {}{}", self.browser, short, ellipsis)
     }
 }
 
@@ -33,11 +39,11 @@ fn add_profile(
     if !path.join("cookies.sqlite").is_file() {
         return;
     }
-    let Ok(path) = fs::canonicalize(path) else {
+    let Ok(canonical) = fs::canonicalize(path) else {
         return;
     };
-    if seen.insert(path.clone()) {
-        let profile = Profile { browser, path };
+    if seen.insert(canonical) {
+        let profile = Profile { browser, path: path.to_owned() };
         if preferred {
             result.insert(0, profile);
         } else {
@@ -150,6 +156,11 @@ pub fn discover() -> Vec<Profile> {
 mod tests {
     use super::*;
     #[test]
+    fn profile_label_omits_random_directory_prefix() {
+        let profile = Profile { browser: "LibreWolf", path: "2ngvai7w.default-default".into() };
+        assert_eq!(profile.to_string(), "LibreWolf — default-default");
+    }
+    #[test]
     fn default_and_external_profiles_are_detected_without_reading_cookies() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("browser");
@@ -173,6 +184,6 @@ mod tests {
         let mut profiles = Vec::new();
         discover_root("Firefox", &root, &mut HashSet::new(), &mut profiles);
         assert_eq!(profiles.len(), 2);
-        assert_eq!(profiles[0].path, fs::canonicalize(external).unwrap());
+        assert_eq!(fs::canonicalize(&profiles[0].path).unwrap(), fs::canonicalize(external).unwrap());
     }
 }

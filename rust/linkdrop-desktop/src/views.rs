@@ -44,8 +44,31 @@ fn selector<'a>(
 ) -> Element<'a, Message> {
     pick_list(options(items), Some(selected.to_owned()), on_select)
         .width(Length::Fill)
-        .padding(8)
+        .text_size(14)
+        .padding([10, 10])
+        .style(picker_style)
         .into()
+}
+
+// Use the original surfaces rather than Iced's default green-tinted dropdowns.
+fn picker_style(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
+    let dark = dark_theme(theme);
+    let (surface, ink, muted, outline, accent) = if dark {
+        (0x20282b, 0xebf2f1, 0xbecdcd, 0x667b7c, 0x60d8c5)
+    } else {
+        (0xffffff, 0x19292b, 0x455759, 0x849997, 0x00645b)
+    };
+    pick_list::Style {
+        text_color: rgb(ink),
+        placeholder_color: rgb(muted),
+        handle_color: rgb(ink),
+        background: rgb(surface).into(),
+        border: Border {
+            radius: 5.0.into(),
+            width: 1.0,
+            color: rgb(if status == pick_list::Status::Active { outline } else { accent }),
+        },
+    }
 }
 
 // Match the original WinForms UiTheme and RoundedButton states.
@@ -206,7 +229,7 @@ fn setting_row<'a>(
         ]
         .spacing(4)
         .width(Length::Fill),
-        container(control).width(235)
+        container(control).width(280)
     ]
     .spacing(24)
     .align_y(iced::Alignment::Center)
@@ -229,9 +252,9 @@ fn log_panel(log: &VecDeque<String>, height: f32) -> Element<'_, Message> {
         .collect::<Vec<_>>()
         .join("\n");
     let content = if lines.is_empty() {
-        text("No activity yet.").size(13)
+        text("No activity yet.").size(14)
     } else {
-        text(lines).size(12).font(iced::Font::MONOSPACE)
+        text(lines).size(14).line_height(1.4)
     };
     container(
         scrollable(content.width(Length::Fill))
@@ -245,7 +268,7 @@ fn log_panel(log: &VecDeque<String>, height: f32) -> Element<'_, Message> {
         let dark = dark_theme(theme);
         container::Style {
             background: Some(rgb(if dark { 0x20282b } else { 0xffffff }).into()),
-            text_color: Some(rgb(if dark { 0xbecece } else { 0x455759 })),
+            text_color: Some(rgb(if dark { 0xebf2f1 } else { 0x19292b })),
             border: Border {
                 color: rgb(if dark { 0x354244 } else { 0xdae7e4 }),
                 width: 1.0,
@@ -288,8 +311,8 @@ impl App {
         } else {
             GEAR_LIGHT
         }))
-        .width(20)
-        .height(20);
+        .width(22)
+        .height(22);
         let gear_btn = button(icon)
             .padding(7)
             .style(|theme, status| button_style(theme, status, false));
@@ -385,7 +408,7 @@ impl App {
         .spacing(10);
         if self.details {
             // Reserve room for the status, action row and wrapped result text.
-            let height = (self.window_size.height - 560.0).max(170.0);
+            let height = (self.window_size.height - 575.0).max(170.0);
             layout = layout.push(log_panel(&self.log, height));
         }
         let progress = progress_bar(0.0..=100.0, self.progress).girth(8);
@@ -478,7 +501,9 @@ impl App {
                         pick_list(self.profiles.clone(), selected, Message::SelectProfile)
                             .placeholder("No profile selected")
                             .width(Length::Fill)
-                            .padding(8)
+                            .text_size(14)
+                            .padding([10, 10])
+                            .style(picker_style)
                             .into(),
                         muted,
                     ));
