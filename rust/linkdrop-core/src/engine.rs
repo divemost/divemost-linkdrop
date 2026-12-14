@@ -429,6 +429,7 @@ pub fn hidden_command(path: &Path) -> Command {
 #[derive(Debug)]
 pub struct RunResult {
     pub success: bool,
+    pub exit_code: Option<i32>,
     pub cancelled: bool,
     pub verified: bool,
     pub outcome: Outcome,
@@ -775,6 +776,7 @@ fn run_inner(
     let verified = status.is_some() && done >= 2 && pipe_ok;
     Ok(RunResult {
         success: status.is_some_and(|s| s.success()) && !stopped && verified,
+        exit_code: status.and_then(|s| s.code()),
         cancelled: cancel.load(Ordering::Acquire),
         verified,
         outcome,

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Optional updates of existing packages. No installation, elevation, shell or
-//! binary downloads. Uncertain package ownership always means manual updates.
+//! Native package-manager detection, update checks, and missing-tool installs.
 use crate::{
     dependencies,
     engine::{self, RunResult},
@@ -15,12 +14,18 @@ use std::{
 pub enum Manager {
     WinGet,
     Homebrew,
+    Apt,
+    Dnf,
+    Pacman,
 }
 impl Manager {
     pub fn name(self) -> &'static str {
         match self {
             Self::WinGet => "WinGet",
             Self::Homebrew => "Homebrew",
+            Self::Apt => "APT",
+            Self::Dnf => "DNF",
+            Self::Pacman => "Pacman",
         }
     }
 }
@@ -48,7 +53,7 @@ pub(crate) fn same_installation(before: &Package, after: &Package) -> bool {
         && before.id == after.id
         && before.scope == after.scope
 }
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn same_file_path(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
@@ -69,13 +74,14 @@ fn run(path: &Path, args: &[&str], cancel: &AtomicBool) -> Option<RunResult> {
     )
     .ok()
 }
+#[cfg(any(windows, target_os = "macos"))]
 fn within(path: &Path, root: &Path) -> bool {
     match (std::fs::canonicalize(path), std::fs::canonicalize(root)) {
         (Ok(p), Ok(r)) => p.starts_with(r),
         _ => false,
     }
 }
-#[cfg(unix)]
+#[cfg(target_os = "macos")]
 fn brew_owner(i: usize, path: &Path, cancel: &AtomicBool) -> Option<Package> {
     let id = ["yt-dlp", "ffmpeg", "deno", "node"][i];
     for brew in dependencies::candidates("brew") {
@@ -206,11 +212,15 @@ pub fn owner(i: usize, path: &Path, cancel: &AtomicBool) -> Option<Package> {
     {
         winget_owner(i, path, cancel)
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
     {
         brew_owner(i, path, cancel)
     }
-    #[cfg(not(any(windows, unix)))]
+    #[cfg(target_os = "linux")]
+    {
+        linux_owner(i, path, cancel)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
         let _ = (i, path, cancel);
         None
@@ -249,6 +259,114 @@ fn winget_available(lines: &[String], id: &str) -> bool {
             })
     })
 }
+#[cfg(target_os = "linux")]
+fn linux_owner(i: usize, path: &Path, cancel: &AtomicBool) -> Option<Package> {
+    let actual = std::fs::canonicalize(path).ok()?;
+    // Only the active system executable is eligible; do not update a second
+    // package when the chosen tool comes from pipx, a shim, or a custom path.
+    let actual_str = actual.to_str()?;
+    let candidates: &[(Manager, &str, &str, &[&str])] = &[
+        (Manager::Apt, "apt-cache", "dpkg-query", &["yt-dlp", "ffmpeg", "deno", "nodejs"]),
+        (Manager::Dnf, "dnf", "rpm", &["yt-dlp", "ffmpeg", "deno", "nodejs"]),
+        (Manager::Pacman, "pacman", "pacman", &["yt-dlp", "ffmpeg", "deno", "nodejs"]),
+    ];
+    for &(manager, command, query, ids) in candidates {
+        let Some(executable) = dependencies::find(command) else {
+            continue;
+        };
+        let Some(query) = dependencies::find(query) else {
+            continue;
+        };
+        let args = match manager {
+            Manager::Apt => vec!["-S", actual_str],
+            Manager::Dnf => vec!["-qf", "--qf", "%{NAME}\\n", actual_str],
+            Manager::Pacman => vec!["-Qqo", actual_str],
+            _ => continue,
+        };
+        let Some(result) = run(&query, &args, cancel).filter(|r| r.success) else {
+            continue;
+        };
+        let id = ids[i];
+        let owned = result.captured.iter().any(|line| match manager {
+            Manager::Apt => line
+                .split_once(": ")
+                .is_some_and(|(package, _)| package.split(':').next() == Some(id)),
+            _ => line.trim() == id,
+        });
+        // Fedora's default repository provides ffmpeg-free, not necessarily
+        // all the encoders required by LinkDrop.
+        let id = if !owned
+            && manager == Manager::Dnf
+            && i == 1
+            && result.captured.iter().any(|line| line.trim() == "ffmpeg-free")
+        {
+            "ffmpeg-free"
+        } else if owned {
+            id
+        } else {
+            continue;
+        };
+        return Some(Package {
+            manager,
+            executable,
+            id,
+            scope: None,
+            selected: actual,
+        });
+    }
+    None
+}
+
+fn apt_versions(lines: &[String]) -> Option<(&str, &str)> {
+    let installed = lines.iter().find_map(|s| s.trim().strip_prefix("Installed: "))?;
+    let candidate = lines.iter().find_map(|s| s.trim().strip_prefix("Candidate: "))?;
+    if installed == "(none)" || candidate == "(none)" {
+        return None;
+    }
+    Some((installed, candidate))
+}
+
+fn native_check(p: &Package, cancel: &AtomicBool) -> Update {
+    match p.manager {
+        Manager::Apt => {
+            let Some(result) = run(&p.executable, &["policy", p.id], cancel).filter(|r| r.success) else {
+                return Update::Unknown;
+            };
+            let Some((installed, candidate)) = apt_versions(&result.captured) else {
+                return Update::Unknown;
+            };
+            if installed == candidate {
+                return Update::NoneReported;
+            }
+            let Some(dpkg) = dependencies::find("dpkg") else {
+                return Update::Unknown;
+            };
+            match run(&dpkg, &["--compare-versions", candidate, "gt", installed], cancel) {
+                Some(r) if r.success => Update::Available,
+                Some(r) if r.verified && r.exit_code == Some(1) => Update::NoneReported,
+                _ => Update::Unknown,
+            }
+        }
+        Manager::Dnf => {
+            // Use existing metadata; do not refresh all repositories on startup.
+            match run(&p.executable, &["-q", "--cacheonly", "check-update", p.id], cancel) {
+                Some(r) if r.verified && r.exit_code == Some(100) => Update::Available,
+                Some(r) if r.success => Update::NoneReported,
+                _ => Update::Unknown,
+            }
+        }
+        Manager::Pacman => {
+            // Read only: no refresh or partial upgrade.
+            match run(&p.executable, &["-Qu", p.id], cancel) {
+                Some(r) if r.success && r.captured.iter().any(|s| s.split_whitespace().next() == Some(p.id)) => Update::Available,
+                Some(r) if r.verified && r.exit_code == Some(1) && r.captured.is_empty() => Update::NoneReported,
+                _ => Update::Unknown,
+            }
+        }
+        _ => Update::Unknown,
+    }
+}
+
 pub fn check(p: &Package, cancel: &AtomicBool) -> Update {
     let args = match p.manager {
         Manager::WinGet => {
@@ -269,6 +387,7 @@ pub fn check(p: &Package, cancel: &AtomicBool) -> Update {
             ]
         }
         Manager::Homebrew => vec!["outdated", "--quiet", "--formula", p.id],
+        _ => return native_check(p, cancel),
     };
     let Some(r) = run(&p.executable, &args, cancel).filter(|r| r.success) else {
         return Update::Unknown;
@@ -292,6 +411,7 @@ pub fn check(p: &Package, cancel: &AtomicBool) -> Update {
                 Update::Unknown
             }
         }
+        _ => Update::Unknown,
     }
 }
 pub fn upgrade_args(p: &Package) -> Option<Vec<String>> {
@@ -310,9 +430,69 @@ pub fn upgrade_args(p: &Package) -> Option<Vec<String>> {
             "--disable-interactivity",
         ],
         Manager::Homebrew => vec!["upgrade", "--formula", p.id],
+        // Native Linux upgrades remain in the system package manager.
+        _ => return None,
     };
     Some(args.into_iter().map(str::to_owned).collect())
 }
+/// Only Windows and macOS perform in-app installs. Linux uses native package
+/// tools with the user's usual authorization/maintenance workflow.
+pub fn install_manager() -> Option<(Manager, PathBuf)> {
+    if cfg!(windows) {
+        dependencies::find("winget").map(|path| (Manager::WinGet, path))
+    } else if cfg!(target_os = "macos") {
+        dependencies::find("brew").map(|path| (Manager::Homebrew, path))
+    } else {
+        None
+    }
+}
+
+pub fn install_args(manager: Manager, index: usize) -> Option<Vec<String>> {
+    let args = match manager {
+        Manager::WinGet => vec![
+            "install",
+            "--id",
+            *["yt-dlp.yt-dlp", "Gyan.FFmpeg", "DenoLand.Deno", "OpenJS.NodeJS.LTS"].get(index)?,
+            "--exact",
+            "--source",
+            "winget",
+            "--scope",
+            "user",
+            "--accept-source-agreements",
+            "--accept-package-agreements",
+            "--disable-interactivity",
+        ],
+        Manager::Homebrew => vec![
+            "install",
+            *["yt-dlp", "ffmpeg", "deno", "node"].get(index)?,
+        ],
+        _ => return None,
+    };
+    Some(args.into_iter().map(str::to_owned).collect())
+}
+
+pub fn already_registered(manager: Manager, path: &Path, index: usize, cancel: &AtomicBool) -> Option<bool> {
+    match manager {
+        Manager::WinGet => {
+            let id = *["yt-dlp.yt-dlp", "Gyan.FFmpeg", "DenoLand.Deno", "OpenJS.NodeJS.LTS"].get(index)?;
+            let r = run(path, &["list", "--id", id, "--exact", "--source", "winget", "--accept-source-agreements", "--disable-interactivity"], cancel)?;
+            if r.success && winget_installed(&r.captured, id) {
+                Some(true)
+            } else if r.verified && r.exit_code.map(|v| v as u32) == Some(0x8a150014) {
+                Some(false)
+            } else {
+                None
+            }
+        }
+        Manager::Homebrew => {
+            let id = *["yt-dlp", "ffmpeg", "deno", "node"].get(index)?;
+            let r = run(path, &["list", "--formula"], cancel)?;
+            r.success.then(|| r.captured.iter().any(|s| s.trim() == id))
+        }
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,6 +520,21 @@ mod tests {
         let mut after = before.clone();
         after.scope = Some("machine");
         assert!(!same_installation(&before, &after));
+    }
+    #[test]
+    fn missing_install_uses_exact_package() {
+        let args = install_args(Manager::WinGet, 2).unwrap();
+        assert_eq!(&args[..3], ["install", "--id", "DenoLand.Deno"]);
+        assert!(args.contains(&"--exact".into()));
+        assert!(install_args(Manager::Apt, 0).is_none());
+        assert!(install_args(Manager::Homebrew, 9).is_none());
+    }
+    #[test]
+    fn apt_policy_requires_installed_and_candidate() {
+        let lines = [" Installed: 1.0", " Candidate: 2.0"].map(str::to_owned);
+        assert_eq!(apt_versions(&lines), Some(("1.0", "2.0")));
+        let lines = [" Installed: (none)", " Candidate: 2.0"].map(str::to_owned);
+        assert!(apt_versions(&lines).is_none());
     }
     #[test]
     fn winget_ownership_requires_package_row() {
