@@ -1459,6 +1459,7 @@ dependencies = [
  "libsqlite3-sys",
  "process-wrap",
  "rusqlite",
+ "serde_json",
  "sha2",
  "tempfile",
  "url",

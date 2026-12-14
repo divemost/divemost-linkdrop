@@ -248,6 +248,8 @@ pub fn arguments(r: &Request, link: &str, auth: Option<&Auth>, client: &str) -> 
         "--progress",
         "--color",
         "never",
+        "--encoding",
+        "utf-8",
         "--no-plugin-dirs",
         "--no-remote-components",
         "--no-js-runtimes",
@@ -296,7 +298,7 @@ pub fn arguments(r: &Request, link: &str, auth: Option<&Auth>, client: &str) -> 
             a.extend([
                 "--no-simulate".into(),
                 "--print".into(),
-                format!("after_move:{}%(filepath)s", crate::output::MARKER),
+                format!("after_move:{}%(filepath)j", crate::output::MARKER),
                 // --print implies quiet mode unless explicitly disabled.
                 "--no-quiet".into(),
             ]);
@@ -408,7 +410,9 @@ pub fn hidden_command(path: &Path) -> Command {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        c.creation_flags(0x08000000); // CREATE_NO_WINDOW
+        // Use both creation flags and STARTUPINFO: some launchers are GUI
+        // shims that start console children of their own.
+        c.creation_flags(0x08000000).show_window(0);
     }
     #[cfg(unix)]
     {
@@ -558,6 +562,11 @@ fn run_inner(
     if !path.is_absolute() {
         return Err(io::Error::other("Executable must have an absolute path"));
     }
+    // Resolve executable links for media and package commands as well as probes.
+    #[cfg(windows)]
+    let resolved = std::fs::canonicalize(path).ok();
+    #[cfg(windows)]
+    let path = resolved.as_deref().unwrap_or(path);
     let mut command = hidden_command(path);
     command
         .args(args)
@@ -817,6 +826,9 @@ pub fn run_batch(mut r: Request, tx: Sender, cancel: Arc<AtomicBool>) {
                 Event::Status(format!("{prefix}Connecting to website…")),
             );
             let youtube = is_direct_youtube(&link);
+            if youtube && r.tools.runtime.is_none() {
+                log(&tx, "YouTube may need Deno or Node.js. Install one in Manage dependencies if extraction fails.".into());
+            }
             let mut active_auth = r.purpose == Purpose::TestSignIn;
             let mut clients = vec![if youtube {
                 r.client.clone()
@@ -1058,7 +1070,7 @@ mod tests {
         let a = arguments(&r, link, None, "default");
         assert!(a
             .windows(2)
-            .any(|w| w[0] == "--print" && w[1] == "after_move:LINKDROP_FILE:%(filepath)s"));
+            .any(|w| w[0] == "--print" && w[1] == "after_move:LINKDROP_FILE:%(filepath)j"));
         assert!(a.iter().any(|v| v == "--no-simulate"));
         for purpose in [Purpose::Inspect, Purpose::TestSignIn] {
             r.purpose = purpose;

@@ -27,13 +27,8 @@ fn stamp(path: &Path) -> io::Result<Stamp> {
     if !m.is_file() || m.file_type().is_symlink() {
         return Err(io::Error::other("Not a regular media file"));
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        if m.file_attributes() & 0x400 != 0 {
-            return Err(io::Error::other("Media file is a reparse point"));
-        }
-    }
+    // Cloud-synced Windows files can be regular files with reparse metadata.
+    // The final canonical path must still remain in the selected directory.
     Ok(Stamp {
         len: m.len(),
         modified: m.modified()?,
@@ -86,9 +81,16 @@ impl Snapshot {
         let name = reported
             .file_name()
             .ok_or("Invalid final media filename.")?;
-        let path = self.root.join(name);
-        let current =
-            stamp(&path).map_err(|_| "Final media file is missing or not a regular file.")?;
+        // Open the actual reported path, not a reconstruction that can alter
+        // Win32 path normalization or Unicode filename handling.
+        let current = stamp(reported).map_err(|e| {
+            format!("Final media file could not be opened: {e}")
+        })?;
+        let path = fs::canonicalize(reported)
+            .map_err(|e| format!("Final media path could not be resolved: {e}"))?;
+        if path.parent() != Some(self.root.as_path()) {
+            return Err("Final media file resolves outside the download folder.".into());
+        }
         if current.len == 0 {
             return Err("Final media file is empty.".into());
         }
@@ -156,10 +158,15 @@ impl FinalReport {
         let Some(value) = line.strip_prefix(MARKER) else {
             return false;
         };
-        if value.is_empty() || value.chars().any(char::is_control) || self.path.is_some() {
+        // JSON escaping preserves paths containing Unicode or backslashes even
+        // when yt-dlp is running under a Windows locale.
+        let decoded = serde_json::from_str::<String>(value).ok();
+        if self.path.is_some()
+            || decoded.as_ref().is_none_or(|path| path.is_empty() || path.chars().any(char::is_control))
+        {
             self.invalid = true;
         } else {
-            self.path = Some(PathBuf::from(value));
+            self.path = decoded.map(PathBuf::from);
         }
         true
     }
@@ -263,10 +270,22 @@ mod tests {
         let mut report = FinalReport::default();
         assert!(report.path().is_none());
         assert!(!report.observe("ordinary output"));
-        assert!(report.observe("LINKDROP_FILE:/output/a.mp4"));
+        assert!(report.observe(r#"LINKDROP_FILE:"/output/a.mp4""#));
         assert!(report.path().is_some());
-        assert!(report.observe("LINKDROP_FILE:/output/b.mp4"));
+        assert!(report.observe(r#"LINKDROP_FILE:"/output/b.mp4""#));
         assert!(report.path().is_none());
+    }
+    #[test]
+    fn unicode_output_report_round_trips() {
+        let dir = tempfile::tempdir().unwrap();
+        let snapshot = Snapshot::new(dir.path()).unwrap();
+        let path = dir.path().join("Café — 日本語 [video-id].mp4");
+        fs::write(&path, b"media").unwrap();
+        let encoded = serde_json::to_string(path.to_str().unwrap()).unwrap();
+        let mut report = FinalReport::default();
+        assert!(report.observe(&format!("{MARKER}{encoded}")));
+        let (_, _, outcome) = snapshot.checked_file(report.path().unwrap()).unwrap();
+        assert_eq!(outcome, FileOutcome::Downloaded);
     }
     #[test]
     fn stream_and_container_checks() {

@@ -12,6 +12,18 @@ use std::{
 };
 fn main() {
     let args: Vec<_> = std::env::args_os().collect();
+    #[cfg(windows)]
+    if args.get(1).is_some_and(|s| s == "fixture-hidden-startup") {
+        use windows_sys::Win32::System::Threading::{
+            GetStartupInfoW, STARTUPINFOW, STARTF_USESHOWWINDOW,
+        };
+        let mut info: STARTUPINFOW = unsafe { std::mem::zeroed() };
+        unsafe { GetStartupInfoW(&mut info) };
+        assert_ne!(info.dwFlags & STARTF_USESHOWWINDOW, 0);
+        assert_eq!(info.wShowWindow, 0);
+        println!("hidden-startup-verified");
+        return;
+    }
     if args.get(1).is_some_and(|s| s == "fixture-grandchild") {
         thread::sleep(Duration::from_secs(8));
         std::fs::write(PathBuf::from(&args[2]), b"survived").unwrap();
@@ -35,6 +47,14 @@ fn main() {
         return;
     }
     let exe = std::env::current_exe().unwrap();
+    #[cfg(windows)]
+    {
+        let args = ["fixture-hidden-startup".into()];
+        let result = run_process(&exe, &args, &AtomicBool::new(false), Some(Duration::from_secs(5)), |_| {}).unwrap();
+        assert!(result.success && result.captured.iter().any(|line| line == "hidden-startup-verified"));
+        let result = linkdrop_core::engine::run_package_process(&exe, &args, |_| {}).unwrap();
+        assert!(result.success && result.captured.iter().any(|line| line == "hidden-startup-verified"));
+    }
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("survived");
     let arguments = |wait: bool| {
