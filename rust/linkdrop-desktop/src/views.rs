@@ -554,14 +554,6 @@ impl App {
                 );
             }
             let mut controls = row![];
-            if !t.approval.is_empty() {
-                controls = controls.push(fixed_action(
-                    "Approve…",
-                    (!self.busy()).then_some(Message::ApproveDependency(index)),
-                    false,
-                    110.,
-                ));
-            }
             if t.package.is_some() {
                 controls = controls.push(fixed_action(
                     "Update",
@@ -581,32 +573,6 @@ impl App {
                 row![info, controls.spacing(8)]
                     .spacing(16)
                     .align_y(iced::Alignment::Center),
-            );
-        }
-        if let Some(id) = &self.manager_approval {
-            let info = column![
-                text("Optional package manager").size(15),
-                text(id.path.display().to_string())
-                    .size(11)
-                    .color(self.muted()),
-                text("Approve to enable package-manager update checks.")
-                    .size(13)
-                    .color(self.muted())
-            ]
-            .spacing(3)
-            .width(Length::Fill);
-            rows = rows.push(
-                row![
-                    info,
-                    fixed_action(
-                        "Approve…",
-                        (!self.busy()).then_some(Message::ApproveManager),
-                        false,
-                        110.
-                    )
-                ]
-                .spacing(16)
-                .align_y(iced::Alignment::Center),
             );
         }
         let elapsed = self.worker.as_ref().map(|w| w.started.elapsed().as_secs());
@@ -632,7 +598,7 @@ impl App {
             "Homebrew packages can be updated here when ownership is verified."
         };
         let mut page=column![text(if first{"Dependency setup"}else{"Manage dependencies"}).size(25),
-            text("Linkdrop reuses installed tools. Approve recognized executables before first use or after replacement. Install missing tools yourself.").size(13).color(self.muted()),
+            text("Linkdrop automatically detects and checks existing tools. Install missing tools yourself.").size(13).color(self.muted()),
             text(instructions).size(13).color(self.muted()),rows,
             text("Dependency details").size(15),log_panel(&self.dependency_log, 150.0),
             text(&self.dependency_status).size(15),progress_bar(0.0..=100.0,self.dependency_progress).girth(8)].spacing(12);

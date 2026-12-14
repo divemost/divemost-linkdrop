@@ -100,8 +100,6 @@ enum Message {
     ReleasePage,
     DependencyLink(&'static str),
     UpgradeDependency(usize),
-    ApproveDependency(usize),
-    ApproveManager,
 }
 struct App {
     _lock: Arc<std::fs::File>,
@@ -128,7 +126,6 @@ struct App {
     close_after: Option<window::Id>,
     system_dark: bool,
     logo: image::Handle,
-    manager_approval: Option<linkdrop_core::trust::Identity>,
     #[cfg(target_os = "linux")]
     theme_query_pending: bool,
 }
@@ -166,7 +163,6 @@ impl App {
             dependency_detail: String::new(),
             dependency_progress: 0.,
             close_after: None,
-            manager_approval: None,
             system_dark: false,
             #[cfg(target_os = "linux")]
             theme_query_pending: false,
@@ -276,33 +272,7 @@ impl App {
         self.dependency_detail.clear();
         self.dependency_log.clear();
         self.rows = dependencies::empty();
-        self.manager_approval = None;
         self.launch(Kind::Scan, dependencies::scan);
-    }
-    fn approve_executables(&mut self, ids: Vec<linkdrop_core::trust::Identity>) {
-        if self.busy() || ids.is_empty() {
-            return;
-        }
-        let mut description=String::from("Approve these exact executable files only if you recognize their installation source. They will run with your user permissions. Linkdrop checks their SHA-256 identity, not their publisher signature. Changed files require approval again.\n\n");
-        for id in &ids {
-            description.push_str(&format!(
-                "Selected: {}\nResolved: {}\nSHA-256: {}\n\n",
-                id.path.display(),
-                id.resolved.display(),
-                id.sha256
-            ));
-        }
-        if !confirm("Approve dependency executable", description) {
-            return;
-        }
-        match linkdrop_core::trust::approve(&ids) {
-            Ok(()) => self.scan(),
-            Err(_) => {
-                self.dependency_detail =
-                    "Executable identity changed or approval could not be saved. Check again."
-                        .into()
-            }
-        }
     }
     fn upgrade_dependency(&mut self, index: usize) {
         if self.busy() {
@@ -317,14 +287,8 @@ impl App {
         let Some(package) = tool.package.clone() else {
             return;
         };
-        let description = format!(
-            "Update {} using {}? The package manager may update required dependencies or request authorization. Linkdrop will wait for it to finish.",
-            tool.name,
-            package.manager.name()
-        );
-        if !confirm("Update dependency", description) {
-            return;
-        }
+        // Clicking Update is the explicit request. Start the worker without
+        // a synchronous modal dialog on the GUI thread.
         self.dependency_status = "Preparing package update…".into();
         self.dependency_log.clear();
         self.dependency_detail.clear();
@@ -608,7 +572,6 @@ impl App {
                     }
                 }
                 Event::ToolState(rows) => self.rows = rows,
-                Event::ManagerApproval(id) => self.manager_approval = id,
                 Event::Finished(s, ok) => {
                     self.worker = None;
                     if let Some(k) = kind {
@@ -622,7 +585,6 @@ impl App {
             if let Some(k) = kind {
                 if k == Kind::Update {
                     self.rows = dependencies::empty();
-                    self.manager_approval = None;
                 }
                 self.finish(k,"Worker exited without a verified result. Restart Linkdrop before retrying an update.".into(),false)
             }
@@ -777,16 +739,6 @@ impl App {
             }
             Message::Check => self.scan(),
             Message::UpgradeDependency(index) => self.upgrade_dependency(index),
-            Message::ApproveDependency(index) => {
-                if let Some(row) = self.rows.get(index) {
-                    self.approve_executables(row.approval.clone());
-                }
-            }
-            Message::ApproveManager => {
-                if let Some(id) = self.manager_approval.clone() {
-                    self.approve_executables(vec![id]);
-                }
-            }
             Message::DependencyLink(url) => {
                 if let Err(e) = open::that(url) {
                     self.dependency_detail = format!("Could not open GitHub: {e}");

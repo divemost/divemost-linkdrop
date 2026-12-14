@@ -57,7 +57,7 @@ fn same_file_path(a: &Path, b: &Path) -> bool {
 }
 
 fn run(path: &Path, args: &[&str], cancel: &AtomicBool) -> Option<RunResult> {
-    if cancel.load(Ordering::Acquire) || crate::trust::require(path).is_err() {
+    if cancel.load(Ordering::Acquire) || crate::trust::validate(path).is_err() {
         return None;
     }
     engine::run_process(

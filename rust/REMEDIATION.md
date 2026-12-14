@@ -4,7 +4,7 @@ Prioritize a small, maintainable video downloader, reliable media handling and r
 
 ## Keep the existing safety work
 
-- Normal-user execution, trusted external tool paths and identity checks.
+- Normal-user execution, automatic installed-tool detection and compatibility checks. No executable approval receipts. Transient package-manager identity checks remain.
 - Process cleanup and cancellation; package updates are never forcibly killed.
 - Private browser-cookie handling, scoped temporary files, redacted logs and atomic settings.
 - Verify media output using the reported final path and FFprobe.
@@ -28,7 +28,7 @@ Exceptions apply only to the listed advisory IDs and versions; CI checks the ver
 - [ ] Native locked build and automated tests pass on Windows x64, Linux x64 and both macOS architectures.
 - [ ] Security policy checks pass.
 - [ ] Test real video and audio downloads, batch links, duplicates, cancellation, existing output and FFprobe checks.
-- [ ] Test dependency discovery/update on real supported systems, including changed executable confirmation and restart recovery.
+- [ ] Test dependency discovery/update on real supported systems, including automatic detection after replacement and restart recovery.
 - [ ] Test browser sign-in fallback, cookie renewal and error redaction with non-sensitive test data.
 - [ ] Verify GUI appearance, theme switching and settings recovery.
 - [ ] Review remaining code for obvious correctness and safety issues; use standard Rust formatting, keep refactors targeted.

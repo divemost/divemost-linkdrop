@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Discover user-installed tools; explicitly approved upgrades use their verified package manager.
+//! Discover user-installed tools automatically; update via their verified package manager.
 use crate::{
     engine::{self, Event, Sender, Tools},
     package_updates::{self, Package, Update},
-    trust::{self, Identity},
+    trust,
 };
 use std::{
     collections::HashSet,
@@ -25,7 +25,6 @@ pub struct ToolStatus {
     pub usable: bool,
     pub package: Option<Package>,
     pub update: Update,
-    pub approval: Vec<Identity>,
 }
 const SPECS: [(&str, &str, &str); 3] = [
     ("yt-dlp", "yt-dlp", "--version"),
@@ -208,31 +207,7 @@ pub(crate) fn candidates(name: &str) -> Vec<PathBuf> {
 pub fn find(name: &str) -> Option<PathBuf> {
     candidates(name)
         .into_iter()
-        .find(|p| is_executable(p) && trust::require(p).is_ok())
-}
-pub fn pending_manager_approval() -> Option<Identity> {
-    let name = if cfg!(windows) { "winget" } else { "brew" };
-    if find(name).is_some() {
-        return None;
-    }
-    candidates(name)
-        .into_iter()
-        .filter(|p| is_executable(p))
-        .find_map(|p| trust::snapshot(&p).ok())
-}
-fn identities(i: usize, path: &Path) -> Option<Vec<Identity>> {
-    if !is_executable(path) {
-        return None;
-    }
-    let mut ids = vec![trust::snapshot(path).ok()?];
-    if i == 1 {
-        let probe = sibling_ffprobe(path)?;
-        if !is_executable(&probe) {
-            return None;
-        }
-        ids.push(trust::snapshot(&probe).ok()?);
-    }
-    Some(ids)
+        .find(|p| trust::validate(p).is_ok())
 }
 // Minimum Deno version required by the current yt-dlp EJS runtime.
 fn deno_supported(version: &str) -> bool {
@@ -276,7 +251,6 @@ fn probe_path(
     i: usize,
     path: &Path,
     cancel: &AtomicBool,
-    require_approval: bool,
 ) -> Option<String> {
     if cancel.load(Ordering::Acquire) || !is_executable(path) {
         return None;
@@ -286,7 +260,7 @@ fn probe_path(
         args.splice(0..0, ["--ignore-config".into(), "--no-plugin-dirs".into()]);
     }
     let run = |p: &Path, args: &[String]| {
-        if require_approval && trust::require(p).is_err() {
+        if trust::validate(p).is_err() {
             return None;
         }
         engine::run_process(p, args, cancel, Some(Duration::from_secs(8)), |_| {}).ok()
@@ -383,35 +357,23 @@ fn blank(i: usize) -> ToolStatus {
         usable: false,
         package: None,
         update: Update::Unknown,
-        approval: Vec::new(),
     }
 }
 pub fn empty() -> Vec<ToolStatus> {
     (0..SPECS.len()).map(blank).collect()
 }
 fn probe(i: usize, cancel: &AtomicBool) -> ToolStatus {
+    probe_candidates(i, candidates(SPECS[i].1), cancel)
+}
+
+fn probe_candidates(i: usize, paths: Vec<PathBuf>, cancel: &AtomicBool) -> ToolStatus {
     let mut t = blank(i);
     let mut broken = None;
-    let mut pending = None;
-    // Prefer already approved working candidates; never execute unapproved
-    // binaries merely to check a version or detect a package manager.
-    for p in candidates(t.id) {
+    for p in paths {
         if cancel.load(Ordering::Acquire) {
             break;
         }
-        let Some(ids) = identities(i, &p) else {
-            if broken.is_none() {
-                broken = Some(p);
-            }
-            continue;
-        };
-        if !ids.iter().all(trust::is_approved) {
-            if pending.is_none() {
-                pending = Some((p, ids));
-            }
-            continue;
-        }
-        if let Some(version) = probe_path(i, &p, cancel, true) {
+        if let Some(version) = probe_path(i, &p, cancel) {
             t.path = Some(p);
             t.version = version;
             t.usable = true;
@@ -421,12 +383,6 @@ fn probe(i: usize, cancel: &AtomicBool) -> ToolStatus {
         if broken.is_none() {
             broken = Some(p);
         }
-    }
-    if let Some((path, ids)) = pending {
-        t.path = Some(path);
-        t.approval = ids;
-        t.status = "Executable approval required".into();
-        return t;
     }
     t.path = broken;
     t.status = if cancel.load(Ordering::Acquire) {
@@ -439,23 +395,7 @@ fn probe(i: usize, cancel: &AtomicBool) -> ToolStatus {
     .into();
     t
 }
-#[cfg(test)]
-fn probe_external(
-    i: usize,
-    paths: Vec<PathBuf>,
-    cancel: &AtomicBool,
-) -> (Option<(PathBuf, String)>, Option<PathBuf>) {
-    let mut broken = None;
-    for p in paths {
-        if let Some(version) = probe_path(i, &p, cancel, false) {
-            return (Some((p, version)), broken);
-        }
-        if broken.is_none() {
-            broken = Some(p);
-        }
-    }
-    (None, broken)
-}
+
 pub fn tools(rows: &[ToolStatus]) -> Option<Tools> {
     let [ytdlp, ffmpeg, deno] = rows else {
         return None;
@@ -470,20 +410,11 @@ pub fn tools(rows: &[ToolStatus]) -> Option<Tools> {
     })
 }
 // A post-update check must inspect the original discovery path, not silently
-// fall back to another approved executable on PATH.
+// fall back to another executable on PATH.
 fn probe_selected(i: usize, path: &Path, cancel: &AtomicBool) -> ToolStatus {
     let mut t = blank(i);
     t.path = Some(path.to_owned());
-    let Some(ids) = identities(i, path) else {
-        t.status = "Selected installation missing or unusable after update".into();
-        return t;
-    };
-    if !ids.iter().all(trust::is_approved) {
-        t.approval = ids;
-        t.status = "Updated executable approval required".into();
-        return t;
-    }
-    if let Some(version) = probe_path(i, path, cancel, true) {
+    if let Some(version) = probe_path(i, path, cancel) {
         t.version = version;
         t.usable = true;
         t.status = "Installed — verified".into();
@@ -598,9 +529,6 @@ pub fn scan(tx: Sender, cancel: Arc<AtomicBool>) {
         return;
     }
     let rows = scan_rows(&tx, &cancel, None);
-    if !cancel.load(Ordering::Acquire) {
-        engine::send(&tx, Event::ManagerApproval(pending_manager_approval()));
-    }
     let cancelled = cancel.load(Ordering::Acquire);
     let ok = tools(&rows).is_some() && !cancelled;
     engine::send(
@@ -658,7 +586,7 @@ pub fn upgrade(tx: Sender, index: usize, expected: Package) {
                 actual.manager.name()
             )),
         );
-        let Ok(manager) = trust::require(&actual.executable) else {
+        let Ok(manager) = trust::snapshot(&actual.executable) else {
             return false;
         };
         if package_updates::check(&actual, &cancel) != Update::Available {
@@ -671,7 +599,7 @@ pub fn upgrade(tx: Sender, index: usize, expected: Package) {
         let Some(args) = package_updates::upgrade_args(&actual) else {
             return false;
         };
-        if trust::require(&actual.executable).ok().as_ref() != Some(&manager) {
+        if trust::snapshot(&actual.executable).ok().as_ref() != Some(&manager) {
             engine::log(
                 &tx,
                 "Package manager identity changed; update refused.".into(),
@@ -680,10 +608,10 @@ pub fn upgrade(tx: Sender, index: usize, expected: Package) {
         }
         // Reconfirm the selected installation immediately before launching.
         if package_updates::owner(index, path, &cancel).as_ref() != Some(&actual)
-            || trust::require(path)
+            || trust::snapshot(path)
                 .ok()
                 .is_none_or(|id| id.resolved != actual.selected)
-            || trust::require(&actual.executable).ok().as_ref() != Some(&manager)
+            || trust::snapshot(&actual.executable).ok().as_ref() != Some(&manager)
         {
             engine::log(
                 &tx,
@@ -692,12 +620,9 @@ pub fn upgrade(tx: Sender, index: usize, expected: Package) {
             return false;
         }
         if index == 1
-            && identities(index, path).is_none_or(|ids| !ids.iter().all(trust::is_approved))
+            && sibling_ffprobe(path).is_none_or(|probe| trust::validate(&probe).is_err())
         {
-            engine::log(
-                &tx,
-                "FFmpeg or FFprobe approval changed; update refused.".into(),
-            );
+            engine::log(&tx, "FFprobe missing or unusable; update refused.".into());
             return false;
         }
         let Ok(marker) = transaction_marker() else {
@@ -735,9 +660,8 @@ pub fn upgrade(tx: Sender, index: usize, expected: Package) {
         Event::Status("Rechecking installed executables…".into()),
     );
     let rows = scan_rows(&tx, &cancel, selected.as_deref().map(|p| (index, p)));
-    engine::send(&tx, Event::ManagerApproval(pending_manager_approval()));
     let post = selected.as_ref().and_then(|path| {
-        if trust::require(&expected.executable).ok().as_ref() != manager_identity.as_ref() {
+        if trust::snapshot(&expected.executable).ok().as_ref() != manager_identity.as_ref() {
             return None;
         }
         let package = package_updates::owner(index, path, &cancel)?;
@@ -754,12 +678,8 @@ pub fn upgrade(tx: Sender, index: usize, expected: Package) {
                 && r.package.as_ref() == post.as_ref()
                 && old_version.as_ref() != Some(&r.version)
         });
-    let awaiting_approval =
-        success && post.is_some() && row.is_some_and(|r| !r.approval.is_empty());
     let message = if verified {
         "Selected dependency updated and verified"
-    } else if awaiting_approval {
-        "Package command completed — approve the updated executable before verification"
     } else {
         "Update not verified — review dependency details"
     };
@@ -790,13 +710,10 @@ mod tests {
         fixture(&broken, "ffmpeg version 9.1");
         fixture(&working,"ffmpeg version 9.1\n A..... aac\n A..... libmp3lame\n A..... libopus\n A..... flac\n A..... pcm_s16le\n .E mp4\n .E matroska\n .E mp3\n .E ipod\n .E opus\n .E flac\n .E wav");
         fixture(&good.join("ffprobe"), "ffprobe version 9.1");
-        let (found, first_bad) = probe_external(
-            1,
-            vec![broken.clone(), working.clone()],
-            &AtomicBool::new(false),
-        );
-        assert_eq!(found, Some((working, "9.1".into())));
-        assert_eq!(first_bad, Some(broken));
+        let row = probe_candidates(1, vec![broken, working.clone()], &AtomicBool::new(false));
+        assert!(row.usable);
+        assert_eq!(row.path, Some(working));
+        assert_eq!(row.version, "9.1");
     }
     #[cfg(unix)]
     #[test]
@@ -805,7 +722,20 @@ mod tests {
         let path = dir.path().join("ffmpeg");
         fixture(&path, "ffmpeg version 9.1");
         fixture(&dir.path().join("ffprobe"), "ffprobe version 8.1");
-        assert!(probe_path(1, &path, &AtomicBool::new(false), false).is_none());
+        assert!(probe_path(1, &path, &AtomicBool::new(false)).is_none());
+    }
+    #[test]
+    #[cfg(unix)]
+    fn replaced_dependency_is_detected_without_approval() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deno");
+        let cancel = AtomicBool::new(false);
+        fixture(&path, "deno 2.3.0");
+        assert!(probe_selected(2, &path, &cancel).usable);
+        fixture(&path, "deno 2.4.0");
+        let row = probe_selected(2, &path, &cancel);
+        assert!(row.usable);
+        assert_eq!(row.version, "2.4.0");
     }
     #[test]
     fn deno_minimum_version() {
@@ -868,7 +798,6 @@ mod tests {
         let row = probe_selected(0, &path, &AtomicBool::new(false));
         assert_eq!(row.path.as_deref(), Some(path.as_path()));
         assert!(!row.usable);
-        assert!(row.approval.is_empty());
     }
     #[test]
     fn ffprobe_is_resolved_next_to_ffmpeg() {

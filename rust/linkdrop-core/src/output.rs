@@ -117,7 +117,7 @@ impl Snapshot {
         if cancel.load(Ordering::Acquire) {
             return Err("Verification cancelled.".into());
         }
-        crate::trust::require(probe).map_err(|_| "FFprobe changed or is not approved.")?;
+        crate::trust::validate(probe).map_err(|_| "FFprobe missing or unusable.")?;
         let args = vec![
             "-v".into(),
             "error".into(),

@@ -334,7 +334,6 @@ pub enum Event {
     Log(String),
     Finished(String, bool),
     ToolState(Vec<crate::dependencies::ToolStatus>),
-    ManagerApproval(Option<crate::trust::Identity>),
 }
 pub type Sender = mpsc::SyncSender<Event>;
 pub fn redact_log(line: &str) -> String {
@@ -814,13 +813,12 @@ pub fn run_batch(mut r: Request, tx: Sender, cancel: Arc<AtomicBool>) {
             let mut existing = false;
             let success = loop {
                 let client = &clients[index];
-                // Check the exact approved identities again before every
-                // attempt, before opening any browser credentials.
+                // Check that selected tools still exist before opening browser credentials.
                 let ffprobe = crate::dependencies::sibling_ffprobe(&r.tools.ffmpeg)
                     .ok_or("Invalid FFmpeg directory.")?;
                 for path in [&r.tools.ytdlp, &r.tools.ffmpeg, &ffprobe, &r.tools.deno] {
-                    crate::trust::require(path).map_err(|_| {
-                        "Dependency changed or is not approved. Recheck Manage dependencies."
+                    crate::trust::validate(path).map_err(|_| {
+                        "Dependency missing or unusable. Recheck Manage dependencies."
                     })?;
                 }
                 let prepared = if active_auth {
@@ -832,8 +830,8 @@ pub fn run_batch(mut r: Request, tx: Sender, cancel: Arc<AtomicBool>) {
                 };
                 let auth = prepared.as_ref().map(|p| &p.auth);
                 let args = arguments(&r, &link, auth, client);
-                crate::trust::require(&r.tools.ytdlp)
-                    .map_err(|_| "yt-dlp changed before launch. Recheck Manage dependencies.")?;
+                crate::trust::validate(&r.tools.ytdlp)
+                    .map_err(|_| "yt-dlp missing or unusable before launch. Recheck Manage dependencies.")?;
                 let mut final_report = crate::output::FinalReport::default();
                 let result = run_inner(
                     &r.tools.ytdlp,
