@@ -384,7 +384,8 @@ impl App {
         ]
         .spacing(10);
         if self.details {
-            let height = (self.window_size.height - 470.0).max(170.0);
+            // Reserve room for the status, action row and wrapped result text.
+            let height = (self.window_size.height - 560.0).max(170.0);
             layout = layout.push(log_panel(&self.log, height));
         }
         let progress = progress_bar(0.0..=100.0, self.progress).girth(8);

@@ -297,6 +297,8 @@ pub fn arguments(r: &Request, link: &str, auth: Option<&Auth>, client: &str) -> 
                 "--no-simulate".into(),
                 "--print".into(),
                 format!("after_move:{}%(filepath)s", crate::output::MARKER),
+                // --print implies quiet mode unless explicitly disabled.
+                "--no-quiet".into(),
             ]);
         }
     }
