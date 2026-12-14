@@ -1,7 +1,7 @@
 name: Rust Linux development
 on:
   push:
-    branches: ['feat/rust-port']
+    branches: ['review/rust-auto-detect']
     paths: ['rust/**', '.github/workflows/rust-linux-dev.yml']
   workflow_dispatch:
 permissions:
