@@ -63,7 +63,10 @@ fn real_windows_media_pipeline() {
         .collect::<Vec<_>>();
     for extension in ["mp4", "mp3"] {
         assert_eq!(
-            names.iter().filter(|p| p.extension().is_some_and(|ext| ext == extension)).count(),
+            names
+                .iter()
+                .filter(|p| p.extension().is_some_and(|ext| ext == extension))
+                .count(),
             1,
             "Expected one completed {extension} file"
         );

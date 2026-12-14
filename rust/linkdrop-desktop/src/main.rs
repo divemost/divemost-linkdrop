@@ -286,7 +286,10 @@ impl App {
     }
     fn ready(&self) -> bool {
         dependencies::tools(&self.rows).is_some()
-            && self.rows.iter().all(|row| row.status != "Checking…" && row.status != "Check cancelled")
+            && self
+                .rows
+                .iter()
+                .all(|row| row.status != "Checking…" && row.status != "Check cancelled")
     }
     fn can_start(&self) -> bool {
         self.ready() && !self.downloading() && !self.updating()
@@ -362,9 +365,9 @@ impl App {
             let profile = if self.draft.credential_path.is_empty() {
                 self.profiles.first()
             } else {
-                self.profiles.iter().find(|p| {
-                    selected.is_some() && std::fs::canonicalize(&p.path).ok() == selected
-                })
+                self.profiles
+                    .iter()
+                    .find(|p| selected.is_some() && std::fs::canonicalize(&p.path).ok() == selected)
             };
             if let Some(profile) = profile {
                 // Keep the readable original path, not a Win32 extended-length prefix.

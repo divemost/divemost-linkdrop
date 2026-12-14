@@ -15,7 +15,7 @@ fn main() {
     #[cfg(windows)]
     if args.get(1).is_some_and(|s| s == "fixture-hidden-startup") {
         use windows_sys::Win32::System::Threading::{
-            GetStartupInfoW, STARTUPINFOW, STARTF_USESHOWWINDOW,
+            GetStartupInfoW, STARTF_USESHOWWINDOW, STARTUPINFOW,
         };
         let mut info: STARTUPINFOW = unsafe { std::mem::zeroed() };
         unsafe { GetStartupInfoW(&mut info) };
@@ -24,7 +24,8 @@ fn main() {
         let window = unsafe { windows_sys::Win32::System::Console::GetConsoleWindow() };
         assert!(
             window.is_null()
-                || unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(window) } == 0,
+                || unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(window) }
+                    == 0,
             "The console window is visible"
         );
         println!("hidden-startup-verified");
@@ -56,10 +57,29 @@ fn main() {
     #[cfg(windows)]
     {
         let args = ["fixture-hidden-startup".into()];
-        let result = run_process(&exe, &args, &AtomicBool::new(false), Some(Duration::from_secs(5)), |_| {}).unwrap();
-        assert!(result.success && result.captured.iter().any(|line| line == "hidden-startup-verified"));
+        let result = run_process(
+            &exe,
+            &args,
+            &AtomicBool::new(false),
+            Some(Duration::from_secs(5)),
+            |_| {},
+        )
+        .unwrap();
+        assert!(
+            result.success
+                && result
+                    .captured
+                    .iter()
+                    .any(|line| line == "hidden-startup-verified")
+        );
         let result = linkdrop_core::engine::run_package_process(&exe, &args, |_| {}).unwrap();
-        assert!(result.success && result.captured.iter().any(|line| line == "hidden-startup-verified"));
+        assert!(
+            result.success
+                && result
+                    .captured
+                    .iter()
+                    .any(|line| line == "hidden-startup-verified")
+        );
     }
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("survived");

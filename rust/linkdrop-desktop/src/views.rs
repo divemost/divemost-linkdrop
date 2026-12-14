@@ -66,7 +66,11 @@ fn picker_style(theme: &Theme, status: pick_list::Status) -> pick_list::Style {
         border: Border {
             radius: 5.0.into(),
             width: 1.0,
-            color: rgb(if status == pick_list::Status::Active { outline } else { accent }),
+            color: rgb(if status == pick_list::Status::Active {
+                outline
+            } else {
+                accent
+            }),
         },
     }
 }

@@ -83,9 +83,8 @@ impl Snapshot {
             .ok_or("Invalid final media filename.")?;
         // Open the actual reported path, not a reconstruction that can alter
         // Win32 path normalization or Unicode filename handling.
-        let current = stamp(reported).map_err(|e| {
-            format!("Final media file could not be opened: {e}")
-        })?;
+        let current =
+            stamp(reported).map_err(|e| format!("Final media file could not be opened: {e}"))?;
         let path = fs::canonicalize(reported)
             .map_err(|e| format!("Final media path could not be resolved: {e}"))?;
         if path.parent() != Some(self.root.as_path()) {
@@ -162,7 +161,9 @@ impl FinalReport {
         // when yt-dlp is running under a Windows locale.
         let decoded = serde_json::from_str::<String>(value).ok();
         if self.path.is_some()
-            || decoded.as_ref().is_none_or(|path| path.is_empty() || path.chars().any(char::is_control))
+            || decoded
+                .as_ref()
+                .is_none_or(|path| path.is_empty() || path.chars().any(char::is_control))
         {
             self.invalid = true;
         } else {
