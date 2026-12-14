@@ -21,6 +21,12 @@ fn main() {
         unsafe { GetStartupInfoW(&mut info) };
         assert_ne!(info.dwFlags & STARTF_USESHOWWINDOW, 0);
         assert_eq!(info.wShowWindow, 0);
+        let window = unsafe { windows_sys::Win32::System::Console::GetConsoleWindow() };
+        assert!(
+            window.is_null()
+                || unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible(window) } == 0,
+            "The console window is visible"
+        );
         println!("hidden-startup-verified");
         return;
     }
