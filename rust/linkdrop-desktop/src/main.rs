@@ -104,6 +104,7 @@ enum Message {
     ReleasePage,
     DependencyLink(&'static str),
     UpgradeDependency(usize),
+    InstallMissing,
 }
 struct App {
     _lock: Arc<std::fs::File>,
@@ -133,6 +134,7 @@ struct App {
     logo: image::Handle,
     chevrons: [image::Handle; 4],
     window_size: Size,
+    initial_install_attempted: bool,
     #[cfg(target_os = "linux")]
     theme_query_pending: bool,
 }
@@ -204,6 +206,7 @@ impl App {
                 chevron(true, true),
             ],
             window_size: Size::new(840., 540.),
+            initial_install_attempted: false,
         };
         a.scan();
         a
@@ -311,6 +314,17 @@ impl App {
         self.dependency_log.clear();
         self.rows = dependencies::empty();
         self.launch(Kind::Scan, dependencies::scan);
+    }
+    fn install_missing(&mut self) {
+        if self.busy() || dependencies::missing_install_indices(&self.rows).is_empty() {
+            return;
+        }
+        self.initial_install_attempted = true;
+        self.dependency_status = "Installing missing dependencies…".into();
+        self.dependency_log.clear();
+        self.dependency_detail.clear();
+        self.dependency_progress = 0.;
+        self.launch(Kind::Update, |tx, _| dependencies::install_missing(tx));
     }
     fn upgrade_dependency(&mut self, index: usize) {
         if self.busy() {
@@ -542,6 +556,17 @@ impl App {
         self.dependency_status = msg;
         self.dependency_progress = if ok { 100. } else { 0. };
         self.dependency_detail.clear();
+        if kind == Kind::Scan
+            && !self.settings.setup_complete
+            && !self.initial_install_attempted
+            && self.close_after.is_none()
+            && self.rows.iter().all(|row| row.status != "Checking…" && row.status != "Check cancelled")
+            && !dependencies::missing_install_indices(&self.rows).is_empty()
+            && linkdrop_core::package_updates::install_manager().is_some()
+        {
+            self.install_missing();
+            return;
+        }
         let ready = self.ready();
         if ready && ok && !self.settings.setup_complete {
             self.settings.setup_complete = true;
@@ -795,6 +820,7 @@ impl App {
                 self.scan()
             }
             Message::Check => self.scan(),
+            Message::InstallMissing => self.install_missing(),
             Message::UpgradeDependency(index) => self.upgrade_dependency(index),
             Message::DependencyLink(url) => {
                 if let Err(e) = open::that(url) {

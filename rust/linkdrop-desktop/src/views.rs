@@ -2,6 +2,7 @@
 //! Presentation only: render the current application state and emit messages.
 
 use super::{rgb, App, Message, Page, CONTENT};
+use linkdrop_core::dependencies;
 use iced::alignment::Horizontal;
 use iced::widget::{
     button, checkbox, column, container, image, pick_list, progress_bar, row, scrollable, space,
@@ -411,7 +412,12 @@ impl App {
                 } else if !self.ready() {
                     "Required dependencies need attention".into()
                 } else {
-                    "Required executables verified".into()
+                    let updates = self.rows.iter().filter(|row| row.update == linkdrop_core::package_updates::Update::Available).count();
+                    if updates > 0 {
+                        format!("{updates} dependency update(s) available")
+                    } else {
+                        "Required executables verified".into()
+                    }
                 };
                 content = content.push(setting_row(
                     "Appearance",
@@ -625,7 +631,7 @@ impl App {
                 );
             }
             let mut controls = row![];
-            if t.package.is_some() {
+            if t.package.as_ref().is_some_and(|p| linkdrop_core::package_updates::upgrade_args(p).is_some()) {
                 controls = controls.push(fixed_action(
                     "Update",
                     (!self.busy() && t.update == linkdrop_core::package_updates::Update::Available)
@@ -664,12 +670,17 @@ impl App {
         let stalled = self.updating() && elapsed.is_some_and(|v| v >= 300);
         let first = !self.settings.setup_complete;
         let instructions = if cfg!(windows) {
-            "WinGet packages can be updated here when ownership is verified."
+            "Missing tools can be installed with WinGet. Existing WinGet packages can be updated here."
+        } else if cfg!(target_os = "macos") {
+            "Missing tools can be installed with Homebrew, if installed."
         } else {
-            "Homebrew packages can be updated here when ownership is verified."
+            "Use your distribution's APT, DNF or Pacman to install or update tools. Update checks use the local package catalog."
         };
+        let install = (cfg!(windows) || cfg!(target_os = "macos"))
+            && !dependencies::missing_install_indices(&self.rows).is_empty();
+        let install = install && !self.busy();
         let mut page=column![text(if first{"Dependency setup"}else{"Manage dependencies"}).size(25),
-            text("Linkdrop automatically detects and checks existing tools. Install missing tools yourself.").size(13).color(self.muted()),
+            text("Existing tools are reused. Deno or Node.js is recommended for YouTube, but optional for other sites.").size(13).color(self.muted()),
             text(instructions).size(13).color(self.muted()),rows,
             text("Dependency details").size(15),log_panel(&self.dependency_log, 150.0),
             text(&self.dependency_status).size(15),progress_bar(0.0..=100.0,self.dependency_progress).girth(8)].spacing(12);
@@ -684,9 +695,14 @@ impl App {
                 fixed_action(
                     "Check again",
                     (!self.busy()).then_some(Message::Check),
-                    true,
+                    !install,
                     116.
                 ),
+                if install {
+                    fixed_action("Install missing", Some(Message::InstallMissing), true, 150.)
+                } else {
+                    space::horizontal().into()
+                },
                 space::horizontal(),
                 fixed_action(
                     if self.updating() {

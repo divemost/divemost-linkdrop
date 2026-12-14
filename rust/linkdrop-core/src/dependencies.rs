@@ -561,6 +561,101 @@ pub fn scan(tx: Sender, cancel: Arc<AtomicBool>) {
         ),
     );
 }
+/// Missing tools only: never replace an existing external installation.
+pub fn missing_install_indices(rows: &[ToolStatus]) -> Vec<usize> {
+    let [ytdlp, ffmpeg, deno, node] = rows else {
+        return Vec::new();
+    };
+    let mut missing = Vec::new();
+    for (index, row) in [(0, ytdlp), (1, ffmpeg)] {
+        if row.path.is_none() && !row.usable {
+            missing.push(index);
+        }
+    }
+    if !deno.usable && !node.usable && deno.path.is_none() && node.path.is_none() {
+        missing.push(2);
+    }
+    missing
+}
+
+pub fn install_missing(tx: Sender) {
+    let cancel = AtomicBool::new(false);
+    let Some((manager, executable)) = package_updates::install_manager() else {
+        engine::send(&tx, Event::Finished("No supported installer found. Install the missing tools manually.".into(), false));
+        return;
+    };
+    if !matches!(package_recovery_required(), Ok(false)) {
+        engine::send(&tx, Event::Finished("Package recovery required — no installation started.".into(), false));
+        return;
+    }
+    let rows = scan_rows(&tx, &cancel, None);
+    let missing = missing_install_indices(&rows);
+    let mut all_ok = true;
+    for index in missing {
+        // Discovery may have changed since the scan, including after installing
+        // another package. Reuse whatever is present instead of making a copy.
+        if probe(index, &cancel).path.is_some() {
+            continue;
+        }
+        if index == 2 && probe(3, &cancel).usable {
+            continue;
+        }
+        if package_updates::already_registered(manager, &executable, index, &cancel) != Some(false) {
+            engine::log(&tx, format!("{}: installation already registered or status unknown; repair or check manually.", SPECS[index].0));
+            all_ok = false;
+            continue;
+        }
+        let Some(args) = package_updates::install_args(manager, index) else {
+            all_ok = false;
+            break;
+        };
+        let Ok(marker) = transaction_marker() else {
+            all_ok = false;
+            break;
+        };
+        if begin_marker(&marker).is_err() {
+            all_ok = false;
+            break;
+        }
+        engine::send(&tx, Event::Status(format!("Installing {} with {}…", SPECS[index].0, manager.name())));
+        let result = engine::run_package_process(&executable, &args, |line| engine::log(&tx, line.to_owned()));
+        // A completed, nonzero installer exit is a reported failure, not an
+        // ongoing installer. An unverified process leaves the recovery marker.
+        match result {
+            Ok(result) if result.verified => {
+                if std::fs::remove_file(&marker).is_err() {
+                    all_ok = false;
+                    break;
+                }
+                if !result.success {
+                    engine::log(&tx, format!("{} installation failed: exit {:?}", SPECS[index].0, result.exit_code));
+                    all_ok = false;
+                    break;
+                }
+            }
+            _ => {
+                all_ok = false;
+                break;
+            }
+        }
+        if !probe(index, &cancel).usable {
+            engine::log(&tx, format!("{} installed but not verified; check the installation or restart Linkdrop.", SPECS[index].0));
+            all_ok = false;
+        }
+    }
+    if !matches!(package_recovery_required(), Ok(false)) {
+        engine::send(&tx, Event::ToolState(empty()));
+        engine::send(&tx, Event::Finished("Installation not verified — finish the installer, then restart Linkdrop.".into(), false));
+        return;
+    }
+    let rows = scan_rows(&tx, &cancel, None);
+    let ready = tools(&rows).is_some();
+    engine::send(&tx, Event::Finished(
+        if all_ok && ready { "Dependencies ready" } else { "Installation incomplete — review dependency details" }.into(),
+        all_ok && ready,
+    ));
+}
+
 pub fn upgrade(tx: Sender, index: usize, expected: Package) {
     // Once a package transaction begins, never terminate it through the media
     // cancellation mechanism. The UI defers closure until this worker returns.
@@ -845,6 +940,16 @@ mod tests {
         assert!(tools(&rows[..2]).is_none());
         rows[1].path = None;
         assert!(tools(&rows).is_none());
+    }
+
+    #[test]
+    fn install_only_missing_tools_and_one_runtime() {
+        let mut rows = empty();
+        assert_eq!(missing_install_indices(&rows), vec![0, 1, 2]);
+        rows[0].path = Some(PathBuf::from("yt-dlp"));
+        rows[3].path = Some(PathBuf::from("node"));
+        rows[3].usable = true;
+        assert_eq!(missing_install_indices(&rows), vec![1]);
     }
 
     #[test]
