@@ -151,6 +151,9 @@ with tempfile.TemporaryDirectory(prefix="linkdrop-linux-test-") as directory:
                          lambda: inspect_media(downloads), 90)
         print("Verified output: " + ", ".join(p.name for p in files), flush=True)
         capture(win, "02-download-complete")
+        click(win, 95, 372)
+        capture(win, "09-normal-details")
+        click(win, 95, 276)
         # Maximize the actual window and inspect both disclosure states.
         # The compact content is centered inside the larger viewport.
         activate(win)
@@ -186,6 +189,10 @@ with tempfile.TemporaryDirectory(prefix="linkdrop-linux-test-") as directory:
         width, _ = geometry(win)
         click(win, width - 43, 45)
         capture(win, "05-dark-settings")
+        click(win, 230, 88)
+        capture(win, "10-dark-cookies")
+        click(win, 380, 88)
+        capture(win, "11-dark-advanced")
         close(proc, win)
         proc = None
         print("Linux GUI smoke checks completed.", flush=True)

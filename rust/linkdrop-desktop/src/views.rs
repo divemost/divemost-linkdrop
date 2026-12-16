@@ -237,7 +237,7 @@ fn setting_row<'a>(
     ]
     .spacing(24)
     .align_y(iced::Alignment::Center)
-    .padding([10, 0])
+    .padding([5, 0])
     .into()
 }
 
@@ -247,6 +247,8 @@ fn field<'a>(label: &str, control: Element<'a, Message>) -> Element<'a, Message>
         .width(Length::Fill)
         .into()
 }
+
+const LOG_LINE_HEIGHT: f32 = 20.0;
 
 /// Keep the same log appearance for downloads and dependency operations.
 fn log_panel(log: &VecDeque<String>, height: f32) -> Element<'_, Message> {
@@ -258,12 +260,18 @@ fn log_panel(log: &VecDeque<String>, height: f32) -> Element<'_, Message> {
     let content = if lines.is_empty() {
         text("No activity yet.").size(14)
     } else {
-        text(lines).size(14).line_height(1.4)
+        text(lines)
+            .size(14)
+            .line_height(iced::widget::text::LineHeight::Absolute(iced::Pixels(
+                LOG_LINE_HEIGHT,
+            )))
+            .wrapping(text::Wrapping::WordOrGlyph)
     };
     container(
         scrollable(content.width(Length::Fill))
             .width(Length::Fill)
-            .height(height)
+            .height((height / LOG_LINE_HEIGHT).floor() * LOG_LINE_HEIGHT)
+            .spacing(8)
             .anchor_bottom(),
     )
     .width(Length::Fill)
@@ -296,7 +304,7 @@ impl App {
         scrollable(
             container(
                 container(body)
-                    .padding([22, 26])
+                    .padding([if self.compact_details() { 14 } else { 22 }, 26])
                     .width(Length::Fill)
                     .max_width(cap),
             )
@@ -307,6 +315,10 @@ impl App {
         .height(Length::Fill)
         .into()
     }
+    fn compact_details(&self) -> bool {
+        self.page == Page::Main && self.details && self.window_size.height < 670.
+    }
+
     fn main_page(&self) -> Element<'_, Message> {
         let busy = self.downloading();
         let ready = self.can_start();
@@ -342,14 +354,22 @@ impl App {
             }
             folder = folder.on_input(Message::Folder)
         }
+        // A disabled selection occupies the same space as the live picker.
+        let selection = |options, value: &String, change: fn(String) -> Message| {
+            if busy {
+                text_input("", value).size(14).padding(10).into()
+            } else {
+                selector(options, value, change)
+            }
+        };
         let fields = row![
             field(
                 "Content",
-                selector(CONTENT, &self.content, Message::Content)
+                selection(CONTENT, &self.content, Message::Content)
             ),
             field(
                 "Format",
-                selector(self.formats(), &self.format, Message::Format)
+                selection(self.formats(), &self.format, Message::Format)
             ),
             field(
                 if self.content == "Audio only" {
@@ -357,34 +377,25 @@ impl App {
                 } else {
                     "Maximum resolution"
                 },
-                selector(self.qualities(), &self.quality, Message::Quality)
+                selection(self.qualities(), &self.quality, Message::Quality)
             )
         ]
         .spacing(12);
-        // Freeze format changes while downloading by rendering the selected values.
-        let fields: Element<'_, Message> = if busy {
-            row![
-                field("Content", text(&self.content).into()),
-                field("Format", text(&self.format).into()),
-                field("Quality", text(&self.quality).into())
-            ]
-            .spacing(12)
-            .into()
-        } else {
-            fields.into()
-        };
+        let compact = self.compact_details();
         let mut layout = column![
             title,
-            text("Save video or audio from supported websites. Cookies are optional.")
-                .size(13)
-                .color(self.muted()),
+            (!compact).then(|| text(
+                "Save video or audio from supported websites. Cookies are optional."
+            )
+            .size(13)
+            .color(self.muted())),
             text("Video links (separate with commas)").size(15),
             row![
                 url,
                 fixed_action("Paste", (!busy).then_some(Message::Paste), false, 86.)
             ]
             .spacing(10),
-            text("Download settings").size(15),
+            (!compact).then(|| text("Download settings").size(15)),
             fields,
             text("Save to").size(15),
             row![
@@ -409,10 +420,11 @@ impl App {
             .style(button::text)
             .padding([6, 0])
         ]
-        .spacing(10);
+        .spacing(if compact { 6 } else { 10 });
         if self.details {
-            // Reserve room for the status, action row and wrapped result text.
-            let height = (self.window_size.height - 575.0).max(170.0);
+            // Keep the result and action row visible at the default size.
+            let reserved = if compact { 435.0 } else { 550.0 };
+            let height = (self.window_size.height - reserved).max(44.0);
             layout = layout.push(log_panel(&self.log, height));
         }
         let progress = progress_bar(0.0..=100.0, self.progress).girth(8);
@@ -432,7 +444,7 @@ impl App {
     }
     fn settings_page(&self) -> Element<'_, Message> {
         let muted = self.muted();
-        let mut content = Column::new().spacing(10);
+        let mut content = Column::new().spacing(if self.tab == 2 { 8 } else { 10 });
         match self.tab {
             0 => {
                 let dep_status: String = if self.busy() {
@@ -662,7 +674,8 @@ impl App {
             if let Some(path) = &t.path {
                 info = info.push(
                     text(path.display().to_string())
-                        .size(11)
+                        .wrapping(text::Wrapping::WordOrGlyph)
+                        .size(13)
                         .color(self.muted()),
                 );
             }

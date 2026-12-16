@@ -49,7 +49,7 @@ enum Page {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Scan,
-    Media,
+    Media(Purpose),
     Update,
 }
 struct Worker {
@@ -277,7 +277,11 @@ impl App {
         self.worker.as_ref().is_some_and(|w| w.kind == Kind::Update)
     }
     fn downloading(&self) -> bool {
-        self.pending_media.is_some() || self.worker.as_ref().is_some_and(|w| w.kind == Kind::Media)
+        self.pending_media.is_some()
+            || self
+                .worker
+                .as_ref()
+                .is_some_and(|w| matches!(w.kind, Kind::Media(_)))
     }
     fn ready(&self) -> bool {
         dependencies::tools(&self.rows).is_some()
@@ -505,7 +509,7 @@ impl App {
         if let Err(e) = settings::save(&self.settings) {
             self.detail = format!("Could not save folder: {e}");
         }
-        self.launch(Kind::Media, move |tx, flag| {
+        self.launch(Kind::Media(purpose), move |tx, flag| {
             engine::run_batch(request, tx, flag)
         });
     }
@@ -519,7 +523,7 @@ impl App {
         }
         if let Some(w) = &self.worker {
             w.cancel.store(true, Ordering::Release);
-            if w.kind == Kind::Media {
+            if matches!(w.kind, Kind::Media(_)) {
                 self.status = "Cancelling…".into()
             } else {
                 self.dependency_status = "Cancelling…".into()
@@ -558,11 +562,14 @@ impl App {
         }
     }
     fn finish(&mut self, kind: Kind, msg: String, ok: bool) {
-        if kind == Kind::Media {
-            self.status = if ok {
-                "Download / diagnostic complete"
-            } else {
-                "Operation finished"
+        if let Kind::Media(purpose) = kind {
+            self.status = match (purpose, ok) {
+                (Purpose::Download, true) => "Download complete",
+                (Purpose::Download, false) if msg.starts_with("Cancelled") => "Download cancelled",
+                (Purpose::Download, false) => "Download incomplete",
+                (Purpose::Inspect, true) => "Available formats are in Download details",
+                (Purpose::TestSignIn, true) => "Video access test passed",
+                (_, false) => "Check unsuccessful",
             }
             .into();
             self.detail = msg;
@@ -636,7 +643,7 @@ impl App {
             }
         }
         for event in events {
-            let dep = kind != Some(Kind::Media);
+            let dep = !matches!(kind, Some(Kind::Media(_)));
             match event {
                 Event::Log(line) => {
                     let log = if dep {
