@@ -8,7 +8,10 @@ use iced::widget::{
     text, text_input, Column,
 };
 use iced::{Border, Color, Element, Length, Theme};
-use linkdrop_core::dependencies;
+use linkdrop_core::{
+    dependencies::{self, Install},
+    engine::Purpose,
+};
 use std::collections::VecDeque;
 
 const GEAR_DARK: &[u8] = include_bytes!("../assets/gear-dark.png");
@@ -294,27 +297,34 @@ fn log_panel(log: &VecDeque<String>, height: f32) -> Element<'_, Message> {
 
 impl App {
     pub(super) fn view(&self) -> Element<'_, Message> {
-        let body = match self.page {
-            Page::Main => self.main_page(),
-            Page::Settings => self.settings_page(),
-            Page::Dependencies => self.dependency_page(),
-        };
-        // Center the capped content *inside* the full-width scroll viewport.
         let cap = (880.0 + (self.window_size.width - 1920.0).max(0.0) * 0.2).min(1120.0);
-        scrollable(
-            container(
-                container(body)
-                    .padding([if self.compact_details() { 14 } else { 22 }, 26])
-                    .width(Length::Fill)
-                    .max_width(cap),
+        let body: Element<'_, Message> = if self.page == Page::Main {
+            scrollable(
+                container(
+                    container(self.main_page())
+                        .padding([if self.compact_details() { 14 } else { 22 }, 26])
+                        .width(Length::Fill)
+                        .max_width(cap),
+                )
+                .center_x(Length::Fill),
             )
             .width(Length::Fill)
-            .align_x(Horizontal::Center),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .into()
+            .height(Length::Fill)
+            .into()
+        } else {
+            container(
+                container(self.settings_page())
+                    .width(Length::Fill)
+                    .max_width(cap)
+                    .padding([16, 26]),
+            )
+            .center_x(Length::Fill)
+            .height(Length::Fill)
+            .into()
+        };
+        body
     }
+
     fn compact_details(&self) -> bool {
         self.page == Page::Main && self.details && self.window_size.height < 670.
     }
@@ -335,7 +345,7 @@ impl App {
         let gear_btn = if busy {
             gear_btn
         } else {
-            gear_btn.on_press(Message::ShowSettings)
+            gear_btn.on_press(Message::ShowSettings(Page::Preferences))
         };
         let title = row![
             image(self.logo.clone()).width(46).height(46),
@@ -428,7 +438,15 @@ impl App {
             layout = layout.push(log_panel(&self.log, height));
         }
         let progress = progress_bar(0.0..=100.0, self.progress).girth(8);
-        layout = layout.push(text(&self.status).size(15)).push(
+        let status = row![
+            text(&self.status).size(15).width(Length::Fill),
+            (!self.ready() && !self.busy()).then(|| button(text("Manage dependencies…").size(14))
+                .padding(0)
+                .style(button::text)
+                .on_press(Message::ShowSettings(Page::Dependencies)))
+        ]
+        .align_y(iced::Alignment::Center);
+        layout = layout.push(status).push(
             row![
                 progress,
                 fixed_action("Cancel", busy.then_some(Message::Cancel), false, 98.),
@@ -442,200 +460,235 @@ impl App {
         }
         layout.into()
     }
-    fn settings_page(&self) -> Element<'_, Message> {
-        let muted = self.muted();
-        let mut content = Column::new().spacing(if self.tab == 2 { 8 } else { 10 });
-        match self.tab {
-            0 => {
-                let dep_status: String = if self.busy() {
-                    "Checking dependencies…".into()
-                } else if !self.ready() {
-                    "Required dependencies need attention".into()
-                } else {
-                    let updates = self
-                        .rows
-                        .iter()
-                        .filter(|row| {
-                            row.update == linkdrop_core::package_updates::Update::Available
-                        })
-                        .count();
-                    if updates > 0 {
-                        format!("{updates} dependency update(s) available")
-                    } else {
-                        "Required executables verified".into()
-                    }
-                };
-                content = content.push(setting_row(
-                    "Appearance",
-                    "Choose the colour theme.",
-                    selector(THEME, &self.draft.theme, Message::Theme),
-                    muted,
-                ));
-                content = content.push(setting_row(
-                    "Dependencies",
-                    &dep_status,
-                    action(
-                        "Manage dependencies…",
-                        (!self.downloading() && !self.updating()).then_some(Message::Dependencies),
-                        false,
-                    ),
-                    muted,
-                ));
-                content = content.push(setting_row(
-                    "Linkdrop updates",
-                    &format!(
-                        "{VERSION} — Rust {} preview",
-                        if cfg!(windows) {
-                            "Windows"
-                        } else if cfg!(target_os = "linux") {
-                            "Linux"
-                        } else {
-                            "macOS"
-                        }
-                    ),
-                    action("View GitHub releases…", Some(Message::ReleasePage), false),
-                    muted,
-                ));
-            }
-            1 => {
-                content=content.push(text("Linkdrop tries every download anonymously first. Save a sign-in method only for direct YouTube videos that require your account.").size(14));
-                content = content.push(setting_row(
-                    "Sign-in method",
-                    "Optional and explicitly authorized.",
-                    selector(SIGNIN, &self.draft.sign_in, Message::SignIn),
-                    muted,
-                ));
-                if self.draft.sign_in == "Use my browser" {
-                    let selected = self
-                        .profiles
-                        .iter()
-                        .find(|p| p.path == std::path::Path::new(&self.draft.credential_path))
-                        .cloned();
-                    content = content.push(setting_row(
-                        "Detected profiles",
-                        "Firefox and LibreWolf — choose your browser profile.",
-                        pick_list(self.profiles.clone(), selected, Message::SelectProfile)
-                            .placeholder("No profile selected")
-                            .width(Length::Fill)
-                            .text_size(14)
-                            .padding([10, 10])
-                            .style(picker_style)
-                            .into(),
-                        muted,
-                    ));
-                    content = content.push(fixed_action(
-                        "Refresh profiles",
-                        Some(Message::RefreshProfiles),
-                        false,
-                        150.,
-                    ));
-                    if self.profiles.is_empty() {
-                        content = content.push(
-                            text("No supported profiles found. Browse to a profile manually.")
-                                .size(13)
-                                .color(muted),
-                        );
-                    }
-                }
-                if self.draft.sign_in != "No sign-in fallback" {
-                    content = content.push(
-                        text(if self.draft.sign_in == "Use my browser" {
-                            "Firefox / LibreWolf profile (default browser context)"
-                        } else {
-                            "Exported YouTube Netscape cookie file"
-                        })
-                        .size(14),
-                    );
-                    content = content.push(
-                        row![
-                            text_input(
-                                "Select a private file or profile",
-                                &self.draft.credential_path
-                            )
-                            .on_input(Message::Credential)
-                            .padding(8),
-                            fixed_action("Browse…", Some(Message::BrowseCredential), false, 105.)
-                        ]
-                        .spacing(10),
-                    );
-                    content=content.push(text("Saving authorizes future direct YouTube retries with this method. Do not share cookie files or use another person's browser profile.").size(13).color(muted));
-                }
-            }
-            _ => {
-                content = content.push(
-                    text(
-                        "Leave these settings unchanged unless troubleshooting a failed download.",
-                    )
-                    .size(14),
-                );
-                content = content.push(setting_row(
-                    "Player client",
-                    "YouTube extraction only.",
-                    selector(CLIENTS, &self.draft.client, Message::Client),
-                    muted,
-                ));
-                content = content.push(
-                    checkbox(self.draft.alternative_clients)
-                        .label("Retry with alternative clients")
-                        .on_toggle(Message::Alternative),
-                );
-                content = content.push(
-                    checkbox(self.draft.diagnostics)
-                        .label("Detailed diagnostics (anonymous attempts only)")
-                        .on_toggle(Message::Diagnostics),
-                );
-                content = content.push(setting_row(
-                    "Video codec",
-                    "Source codec preference.",
-                    selector(VC, &self.draft.video_codec, Message::VideoCodec),
-                    muted,
-                ));
-                content = content.push(setting_row(
-                    "Audio codec",
-                    "Source codec preference.",
-                    selector(AC, &self.draft.audio_codec, Message::AudioCodec),
-                    muted,
-                ));
-                content = content.push(
-                    text("Choose MKV for VP9 / Opus video. Original audio avoids conversion.")
-                        .size(13)
-                        .color(muted),
-                );
-                content = content.push(fixed_action(
-                    "Inspect available formats",
-                    (!self.busy() && self.ready()).then_some(Message::Inspect),
-                    false,
-                    235.,
-                ));
-            }
-        }
-        let tabs = row![
-            section_action("General", Message::Tab(0), self.tab == 0, 125.),
-            section_action("Cookies & sign-in", Message::Tab(1), self.tab == 1, 155.),
-            section_action("Advanced", Message::Tab(2), self.tab == 2, 125.)
-        ]
-        .spacing(8);
-        let mut page = column![text("Settings").size(25), tabs, content].spacing(15);
-        if !self.detail.is_empty() {
-            page = page.push(text(&self.detail).color(muted).size(13))
-        }
-        page.push(
+    fn diagnostic(&self, purpose: Purpose) -> Element<'_, Message> {
+        let problem = self.diagnostic_problem(purpose);
+        let (placeholder, label, hint) = if purpose == Purpose::TestSignIn {
+            (
+                "Direct YouTube video link",
+                "Save & test access",
+                "Checks access with your saved sign-in without downloading the video.",
+            )
+        } else {
+            (
+                "Video link",
+                "Save & list formats",
+                "Lists formats anonymously without downloading the video.",
+            )
+        };
+        column![
+            text(problem.unwrap_or(hint)).size(13).color(self.muted()),
             row![
-                (self.tab == 1 && self.draft.sign_in != "No sign-in fallback").then(|| {
-                    fixed_action(
-                        "Save and test connection",
-                        (!self.busy() && self.ready()).then_some(Message::Test),
-                        false,
-                        235.,
-                    )
-                }),
+                text_input(placeholder, &self.check_link)
+                    .on_input(Message::CheckLink)
+                    .padding(8),
+                fixed_action(
+                    label,
+                    problem.is_none().then_some(Message::Diagnostic(purpose)),
+                    false,
+                    185.
+                )
+            ]
+            .spacing(10)
+        ]
+        .spacing(6)
+        .into()
+    }
+
+    fn settings_page(&self) -> Element<'_, Message> {
+        let tab = |label, page, width| {
+            section_action(label, Message::ShowSettings(page), self.page == page, width)
+        };
+        let tabs = row![
+            tab("Preferences", Page::Preferences, 125.),
+            tab("Dependencies", Page::Dependencies, 145.),
+            tab("About", Page::About, 85.),
+            space::horizontal(),
+            (self.page == Page::Dependencies).then(|| fixed_action(
+                if self.busy() {
+                    "Checking…"
+                } else {
+                    "Check again"
+                },
+                (!self.busy()).then_some(Message::Check),
+                false,
+                130.
+            ))
+        ]
+        .spacing(8)
+        .align_y(iced::Alignment::Center);
+        let body = match self.page {
+            Page::Dependencies => self.dependency_page(),
+            Page::About => self.about_page(),
+            _ => self.preferences(),
+        };
+        column![
+            text("Settings").size(23),
+            tabs,
+            scrollable(body)
+                .id("settings-body")
+                .height(Length::Fill)
+                .width(Length::Fill)
+                .spacing(10),
+            (!self.detail.is_empty()).then(|| text(&self.detail).color(self.muted()).size(13)),
+            row![
                 space::horizontal(),
                 fixed_action("Cancel", Some(Message::Back), false, 100.),
                 fixed_action("Save", Some(Message::Save), true, 130.)
             ]
-            .spacing(10),
-        )
+            .spacing(10)
+        ]
+        .spacing(12)
         .into()
+    }
+
+    fn about_page(&self) -> Element<'_, Message> {
+        let platform = if cfg!(windows) {
+            "Windows"
+        } else if cfg!(target_os = "linux") {
+            "Linux"
+        } else {
+            "macOS"
+        };
+        column![
+            row![
+                image(self.logo.clone()).width(48).height(48),
+                column![
+                    text("Linkdrop").size(22),
+                    text(format!("Version {VERSION} · {platform}"))
+                        .size(14)
+                        .color(self.muted())
+                ]
+                .spacing(3)
+            ]
+            .spacing(12)
+            .align_y(iced::Alignment::Center),
+            iced::widget::rule::horizontal(1),
+            setting_row(
+                "Linkdrop updates",
+                "Check GitHub for newer versions.",
+                action("View GitHub releases…", Some(Message::ReleasePage), false),
+                self.muted()
+            ),
+            text("Licensed under GNU GPL version 3 or later.")
+                .size(13)
+                .color(self.muted())
+        ]
+        .spacing(18)
+        .into()
+    }
+
+    fn preferences(&self) -> Element<'_, Message> {
+        let muted = self.muted();
+        let mut content = column![text("General").size(18)].spacing(10);
+        content = content.push(setting_row(
+            "Appearance",
+            "Choose the colour theme.",
+            selector(THEME, &self.draft.theme, Message::Theme),
+            muted,
+        ));
+        content = content
+            .push(iced::widget::rule::horizontal(1))
+            .push(text("Cookies & sign-in").size(18));
+        content=content.push(text("Downloads start anonymously. Sign-in is only used for direct YouTube videos that need it.").size(14));
+        content = content.push(setting_row(
+            "Sign-in method",
+            "Optional and explicitly authorized.",
+            selector(SIGNIN, &self.draft.sign_in, Message::SignIn),
+            muted,
+        ));
+        if self.draft.sign_in == "Use my browser" {
+            let selected = self
+                .profiles
+                .iter()
+                .find(|p| p.path == std::path::Path::new(&self.draft.credential_path))
+                .cloned();
+            content = content.push(setting_row(
+                "Detected profiles",
+                "Firefox and LibreWolf — choose your browser profile.",
+                pick_list(self.profiles.clone(), selected, Message::SelectProfile)
+                    .placeholder("No profile selected")
+                    .width(Length::Fill)
+                    .text_size(14)
+                    .padding([10, 10])
+                    .style(picker_style)
+                    .into(),
+                muted,
+            ));
+            content = content.push(
+                button(text("Refresh profiles").size(13))
+                    .style(button::text)
+                    .padding(0)
+                    .on_press(Message::RefreshProfiles),
+            );
+            if self.profiles.is_empty() {
+                content = content.push(
+                    text("No supported profiles found. Browse to a profile manually.")
+                        .size(13)
+                        .color(muted),
+                );
+            }
+        }
+        if self.draft.sign_in != "No sign-in fallback" {
+            content = content.push(
+                text(if self.draft.sign_in == "Use my browser" {
+                    "Firefox / LibreWolf profile (default browser context)"
+                } else {
+                    "Exported YouTube Netscape cookie file"
+                })
+                .size(14),
+            );
+            content = content.push(
+                row![
+                    text_input(
+                        "Select a private file or profile",
+                        &self.draft.credential_path
+                    )
+                    .on_input(Message::Credential)
+                    .padding(8),
+                    fixed_action("Browse…", Some(Message::BrowseCredential), false, 105.)
+                ]
+                .spacing(10),
+            );
+            content = content.push(text("Saving allows Linkdrop to retry with this sign-in. Only use your own profile or cookie file.").size(13).color(muted));
+            content = content.push(self.diagnostic(Purpose::TestSignIn));
+        }
+        content = content
+            .push(iced::widget::rule::horizontal(1))
+            .push(text("Advanced").size(18));
+        content = content.push(setting_row(
+            "Player client",
+            "YouTube extraction only.",
+            selector(CLIENTS, &self.draft.client, Message::Client),
+            muted,
+        ));
+        content = content.push(
+            checkbox(self.draft.alternative_clients)
+                .label("Retry with alternative clients")
+                .on_toggle(Message::Alternative),
+        );
+        content = content.push(
+            checkbox(self.draft.diagnostics)
+                .label("Detailed diagnostics (anonymous attempts only)")
+                .on_toggle(Message::Diagnostics),
+        );
+        content = content.push(setting_row(
+            "Video codec",
+            "Source codec preference.",
+            selector(VC, &self.draft.video_codec, Message::VideoCodec),
+            muted,
+        ));
+        content = content.push(setting_row(
+            "Audio codec",
+            "Source codec preference.",
+            selector(AC, &self.draft.audio_codec, Message::AudioCodec),
+            muted,
+        ));
+        content = content.push(
+            text("Choose MKV for VP9 / Opus video. Original audio avoids conversion.")
+                .size(13)
+                .color(muted),
+        );
+        content.push(self.diagnostic(Purpose::Inspect)).into()
     }
     fn dependency_page(&self) -> Element<'_, Message> {
         let mut rows = Column::new().spacing(12);
@@ -647,15 +700,11 @@ impl App {
                 "node" => "https://github.com/nodejs/node",
                 _ => continue,
             };
-            // Show the detected runtime(s), or one recommended option if neither works.
-            if t.id == "node" && t.path.is_none() {
-                continue;
-            }
-            if t.id == "deno"
-                && t.path.is_none()
-                && self.rows.get(3).is_some_and(|node| node.usable)
-            {
-                continue;
+            if index == 2 {
+                rows = rows.push(column![
+                    text("Optional for YouTube").size(16),
+                    text("Some videos need a JavaScript runtime. Deno 2.3+ is preferred. Node.js 22+ also works. You only need one.").size(13).color(self.muted())
+                ].spacing(3));
             }
             let status_color = if t.usable {
                 rgb(if self.dark() { 0x60d8c5 } else { 0x00645b })
@@ -664,7 +713,10 @@ impl App {
             };
             let mut info = column![
                 row![
-                    text(t.name).size(16),
+                    text(t.name).size(15),
+                    text(if index < 2 { "Required" } else { "Optional" })
+                        .size(12)
+                        .color(self.muted()),
                     text(&t.version).size(12).color(self.muted())
                 ]
                 .spacing(8)
@@ -682,6 +734,18 @@ impl App {
                 );
             }
             let mut controls = row![];
+            if index == 2
+                && cfg!(any(windows, target_os = "macos"))
+                && !self.busy()
+                && !dependencies::missing_install_indices(&self.rows, Install::Deno).is_empty()
+            {
+                controls = controls.push(fixed_action(
+                    "Install Deno",
+                    Some(Message::InstallMissing(Install::Deno)),
+                    false,
+                    120.,
+                ));
+            }
             if t.package
                 .as_ref()
                 .is_some_and(|p| linkdrop_core::package_updates::upgrade_args(p).is_some())
@@ -722,7 +786,6 @@ impl App {
             None => self.dependency_detail.clone(),
         };
         let stalled = self.updating() && elapsed.is_some_and(|v| v >= 300);
-        let first = !self.settings.setup_complete;
         let instructions = if cfg!(windows) {
             "Missing tools can be installed with WinGet. Existing WinGet packages can be updated here."
         } else if cfg!(target_os = "macos") {
@@ -731,54 +794,32 @@ impl App {
             "Use your distribution's APT, DNF or Pacman to install or update tools. Update checks use the local package catalog."
         };
         let install = (cfg!(windows) || cfg!(target_os = "macos"))
-            && !dependencies::missing_install_indices(&self.rows).is_empty();
+            && !dependencies::missing_install_indices(&self.rows, Install::Required).is_empty();
         let install = install && !self.busy();
-        let mut page=column![text(if first{"Dependency setup"}else{"Manage dependencies"}).size(25),
-            text("Existing tools are reused. Deno or Node.js is recommended for YouTube, but optional for other sites.").size(13).color(self.muted()),
-            text(instructions).size(13).color(self.muted()),rows,
-            text("Dependency details").size(15),log_panel(&self.dependency_log, 150.0),
-            text(&self.dependency_status).size(15),progress_bar(0.0..=100.0,self.dependency_progress).girth(8)].spacing(12);
+        let mut page = column![
+            row![
+                text(&self.dependency_status).size(15).width(Length::Fill),
+                install.then(|| fixed_action(
+                    "Install required",
+                    Some(Message::InstallMissing(Install::Required)),
+                    true,
+                    145.
+                ))
+            ]
+            .align_y(iced::Alignment::Center),
+            text(instructions).size(13).color(self.muted()),
+            progress_bar(0.0..=100.0, self.dependency_progress).girth(5),
+            rows
+        ]
+        .spacing(12);
         if !stats.is_empty() {
             page = page.push(text(stats).size(13).color(self.muted()));
         }
         if stalled {
             page=page.push(text("Still waiting for the package manager. Check for installer or authorization prompts. Do not start another update or force-close the installer.").size(13).color(self.muted()));
         }
-        page.push(
-            row![
-                fixed_action(
-                    "Check again",
-                    (!self.busy()).then_some(Message::Check),
-                    !install,
-                    116.
-                ),
-                if install {
-                    fixed_action("Install missing", Some(Message::InstallMissing), true, 150.)
-                } else {
-                    space::horizontal().into()
-                },
-                space::horizontal(),
-                fixed_action(
-                    if self.updating() {
-                        "Updating…"
-                    } else if self.busy() {
-                        "Cancel"
-                    } else {
-                        "Back"
-                    },
-                    if self.updating() {
-                        None
-                    } else if self.busy() {
-                        Some(Message::Cancel)
-                    } else {
-                        (!first).then_some(Message::Back)
-                    },
-                    false,
-                    100.
-                )
-            ]
-            .spacing(8),
-        )
-        .into()
+        page.push(text("Dependency details").size(15))
+            .push(log_panel(&self.dependency_log, 120.0))
+            .into()
     }
 }

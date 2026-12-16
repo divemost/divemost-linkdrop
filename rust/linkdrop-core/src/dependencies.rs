@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Discover user-installed tools automatically; update via their verified package manager.
 use crate::{
-    engine::{self, Event, JsRuntime, Sender, Tools},
+    engine::{self, Event, JsRuntime, Purpose, Sender, Tools},
     package_updates::{self, Package, Update},
     trust,
 };
@@ -22,13 +22,14 @@ pub struct ToolStatus {
     pub path: Option<PathBuf>,
     pub version: String,
     pub status: String,
+    pub checked: bool,
     pub usable: bool,
     pub package: Option<Package>,
     pub update: Update,
 }
 const SPECS: [(&str, &str, &str); 4] = [
     ("yt-dlp", "yt-dlp", "--version"),
-    ("FFmpeg", "ffmpeg", "-version"),
+    ("FFmpeg + FFprobe", "ffmpeg", "-version"),
     ("Deno", "deno", "--version"),
     ("Node.js", "node", "--version"),
 ];
@@ -362,7 +363,8 @@ fn blank(i: usize) -> ToolStatus {
         id: SPECS[i].1,
         path: None,
         version: String::new(),
-        status: "Checking…".into(),
+        status: "Not checked".into(),
+        checked: false,
         usable: false,
         package: None,
         update: Update::Unknown,
@@ -385,6 +387,7 @@ fn probe_candidates(i: usize, paths: Vec<PathBuf>, cancel: &AtomicBool) -> ToolS
         if let Some(version) = probe_path(i, &p, cancel) {
             t.path = Some(p);
             t.version = version;
+            t.checked = true;
             t.usable = true;
             t.status = "Installed — verified".into();
             return t;
@@ -394,7 +397,8 @@ fn probe_candidates(i: usize, paths: Vec<PathBuf>, cancel: &AtomicBool) -> ToolS
         }
     }
     t.path = broken;
-    t.status = if cancel.load(Ordering::Acquire) {
+    t.checked = !cancel.load(Ordering::Acquire);
+    t.status = if !t.checked {
         "Check cancelled"
     } else if t.path.is_some() {
         "Installed but incompatible or unusable — check requirements"
@@ -406,10 +410,14 @@ fn probe_candidates(i: usize, paths: Vec<PathBuf>, cancel: &AtomicBool) -> ToolS
 }
 
 pub fn tools(rows: &[ToolStatus]) -> Option<Tools> {
+    tools_for(rows, Purpose::Download)
+}
+
+pub fn tools_for(rows: &[ToolStatus], purpose: Purpose) -> Option<Tools> {
     let [ytdlp, ffmpeg, deno, node] = rows else {
         return None;
     };
-    if !ytdlp.usable || !ffmpeg.usable {
+    if !ytdlp.usable {
         return None;
     }
     let runtime = if deno.usable {
@@ -421,7 +429,11 @@ pub fn tools(rows: &[ToolStatus]) -> Option<Tools> {
     };
     Some(Tools {
         ytdlp: ytdlp.path.clone()?,
-        ffmpeg: ffmpeg.path.clone()?,
+        ffmpeg: if purpose == Purpose::Download {
+            Some(ffmpeg.path.clone().filter(|_| ffmpeg.usable)?)
+        } else {
+            None
+        },
         runtime,
     })
 }
@@ -429,6 +441,7 @@ pub fn tools(rows: &[ToolStatus]) -> Option<Tools> {
 // fall back to another executable on PATH.
 fn probe_selected(i: usize, path: &Path, cancel: &AtomicBool) -> ToolStatus {
     let mut t = blank(i);
+    t.checked = true;
     t.path = Some(path.to_owned());
     if let Some(version) = probe_path(i, path, cancel) {
         t.version = version;
@@ -449,6 +462,7 @@ fn scan_rows(
         if cancel.load(Ordering::Acquire) {
             break;
         }
+        engine::send(tx, Event::Status(format!("Checking {}…", SPECS[i].0)));
         rows[i] = match selected {
             Some((index, path)) if i == index => probe_selected(i, path, cancel),
             _ => probe(i, cancel),
@@ -560,7 +574,7 @@ pub fn scan(tx: Sender, cancel: Arc<AtomicBool>) {
         &tx,
         Event::Finished(
             if cancelled {
-                "Dependency check cancelled".into()
+                "Check interrupted. Select Check again to finish.".into()
             } else if ok {
                 "Required executables verified".into()
             } else {
@@ -570,24 +584,37 @@ pub fn scan(tx: Sender, cancel: Arc<AtomicBool>) {
         ),
     );
 }
-/// Missing tools only: never replace an existing external installation.
-pub fn missing_install_indices(rows: &[ToolStatus]) -> Vec<usize> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Install {
+    Required,
+    Deno,
+}
+
+/// Never replace an existing external installation or install a second runtime.
+pub fn missing_install_indices(rows: &[ToolStatus], choice: Install) -> Vec<usize> {
     let [ytdlp, ffmpeg, deno, node] = rows else {
         return Vec::new();
     };
+    if rows.iter().any(|row| !row.checked) {
+        return Vec::new();
+    }
+    if choice == Install::Deno {
+        return if !deno.usable && !node.usable && deno.path.is_none() && node.path.is_none() {
+            vec![2]
+        } else {
+            Vec::new()
+        };
+    }
     let mut missing = Vec::new();
     for (index, row) in [(0, ytdlp), (1, ffmpeg)] {
         if row.path.is_none() && !row.usable {
             missing.push(index);
         }
     }
-    if !deno.usable && !node.usable && deno.path.is_none() && node.path.is_none() {
-        missing.push(2);
-    }
     missing
 }
 
-pub fn install_missing(tx: Sender) {
+pub fn install_missing(tx: Sender, choice: Install) {
     let cancel = AtomicBool::new(false);
     let Some((manager, executable)) = package_updates::install_manager() else {
         engine::send(
@@ -610,7 +637,7 @@ pub fn install_missing(tx: Sender) {
         return;
     }
     let rows = scan_rows(&tx, &cancel, None);
-    let missing = missing_install_indices(&rows);
+    let missing = missing_install_indices(&rows, choice);
     let mut all_ok = true;
     for index in missing {
         // Discovery may have changed since the scan, including after installing
@@ -991,7 +1018,7 @@ mod tests {
         }
         let resolved = tools(&rows).unwrap();
         assert_eq!(resolved.ytdlp, PathBuf::from("yt-dlp"));
-        assert_eq!(resolved.ffmpeg, PathBuf::from("ffmpeg"));
+        assert_eq!(resolved.ffmpeg, Some(PathBuf::from("ffmpeg")));
         assert!(matches!(resolved.runtime, Some(JsRuntime::Deno(_))));
         rows[2].usable = false;
         assert!(matches!(
@@ -1010,13 +1037,34 @@ mod tests {
     #[test]
     fn install_only_missing_tools_and_one_runtime() {
         let mut rows = empty();
-        assert_eq!(missing_install_indices(&rows), vec![0, 1, 2]);
+        assert!(missing_install_indices(&rows, Install::Required).is_empty());
+        assert!(missing_install_indices(&rows, Install::Deno).is_empty());
+        for row in &mut rows {
+            row.checked = true;
+        }
+        assert_eq!(
+            missing_install_indices(&rows, Install::Required),
+            vec![0, 1]
+        );
+        assert_eq!(missing_install_indices(&rows, Install::Deno), vec![2]);
         rows[0].path = Some(PathBuf::from("yt-dlp"));
         rows[3].path = Some(PathBuf::from("node"));
         rows[3].usable = true;
-        assert_eq!(missing_install_indices(&rows), vec![1]);
+        assert_eq!(missing_install_indices(&rows, Install::Required), vec![1]);
+        assert!(missing_install_indices(&rows, Install::Deno).is_empty());
     }
 
+    #[test]
+    fn diagnostics_only_need_yt_dlp() {
+        let mut rows = empty();
+        assert!(tools_for(&rows, Purpose::Inspect).is_none());
+        rows[0].usable = true;
+        rows[0].path = Some("yt-dlp".into());
+        for purpose in [Purpose::Inspect, Purpose::TestSignIn] {
+            assert!(tools_for(&rows, purpose).unwrap().ffmpeg.is_none());
+        }
+        assert!(tools(&rows).is_none());
+    }
     #[test]
     fn missing_tools_are_not_ready() {
         let rows = empty();

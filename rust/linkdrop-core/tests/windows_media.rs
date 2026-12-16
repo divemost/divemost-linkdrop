@@ -16,6 +16,37 @@ fn real_media_pipeline() {
     let url = std::env::var("LINKDROP_TEST_URL").unwrap();
     let dash = std::env::var("LINKDROP_TEST_DASH").unwrap();
     let target = path("LINKDROP_TEST_OUTPUT");
+    // Listing formats should work with just yt-dlp and no output directory.
+    let inspect = Request {
+        batch: Batch::from_input(&dash).unwrap(),
+        target: PathBuf::new(),
+        media: Media::default(),
+        tools: Tools {
+            ytdlp: path("LINKDROP_TEST_YTDLP"),
+            ffmpeg: None,
+            runtime: None,
+        },
+        auth: None,
+        alternative_clients: false,
+        diagnostics: false,
+        client: "default".into(),
+        purpose: Purpose::Inspect,
+    };
+    let (tx, rx) = mpsc::sync_channel(1024);
+    engine::run_batch(inspect, tx, Arc::new(AtomicBool::new(false)));
+    let events: Vec<_> = rx.into_iter().collect();
+    assert!(
+        matches!(events.last(), Some(Event::Finished(_, true))),
+        "{events:?}"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Log(line) if line.contains("640x360"))),
+        "{events:?}"
+    );
+    assert_eq!(std::fs::read_dir(&target).unwrap().count(), 0);
+
     for (source, media, existing) in [
         (&url, Media::default(), false),
         (
@@ -52,7 +83,7 @@ fn real_media_pipeline() {
             media,
             tools: Tools {
                 ytdlp: path("LINKDROP_TEST_YTDLP"),
-                ffmpeg: path("LINKDROP_TEST_FFMPEG"),
+                ffmpeg: Some(path("LINKDROP_TEST_FFMPEG")),
                 // An optional runtime may disappear after the startup scan.
                 runtime: existing.then(|| JsRuntime::Deno(target.join("missing-deno"))),
             },

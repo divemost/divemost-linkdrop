@@ -8,7 +8,7 @@ mod views;
 use iced::widget::image;
 use iced::{clipboard, theme, window, Color, Size, Subscription, Task, Theme};
 use linkdrop_core::{
-    dependencies::{self, ToolStatus},
+    dependencies::{self, Install, ToolStatus},
     engine::{self, AudioCodec, Auth, Content, Event, Format, Media, Purpose, Request, VideoCodec},
     Batch,
 };
@@ -43,8 +43,9 @@ const RELEASES: &str = "https://github.com/divemost/divemost-linkdrop/releases";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
     Main,
-    Settings,
+    Preferences,
     Dependencies,
+    About,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
@@ -81,8 +82,7 @@ enum Message {
     Start,
     Cancel,
     ToggleDetails,
-    ShowSettings,
-    Tab(usize),
+    ShowSettings(Page),
     Theme(String),
     SignIn(String),
     Credential(String),
@@ -97,14 +97,13 @@ enum Message {
     AudioCodec(String),
     Save,
     Back,
-    Inspect,
-    Test,
-    Dependencies,
+    CheckLink(String),
+    Diagnostic(Purpose),
     Check,
     ReleasePage,
     DependencyLink(&'static str),
     UpgradeDependency(usize),
-    InstallMissing,
+    InstallMissing(Install),
 }
 struct App {
     _lock: Arc<std::fs::File>,
@@ -112,8 +111,8 @@ struct App {
     draft: Settings,
     profiles: Vec<browser_profiles::Profile>,
     page: Page,
-    tab: usize,
     links: String,
+    check_link: String,
     content: String,
     format: String,
     quality: String,
@@ -167,15 +166,20 @@ fn chevron(dark: bool, expanded: bool) -> image::Handle {
 
 impl App {
     fn new(lock: Arc<std::fs::File>, settings: Settings) -> Self {
-        let mut a = Self {
+        let mut a = Self::initial_state(lock, settings);
+        a.scan();
+        a
+    }
+    fn initial_state(lock: Arc<std::fs::File>, settings: Settings) -> Self {
+        Self {
             _lock: lock,
             folder: settings.folder.clone(),
             draft: settings.clone(),
             profiles: Vec::new(),
             settings,
             page: Page::Main,
-            tab: 0,
             links: String::new(),
+            check_link: String::new(),
             content: CONTENT[0].into(),
             format: VIDEO[0].into(),
             quality: RESOLUTION[0].into(),
@@ -204,9 +208,7 @@ impl App {
             ],
             window_size: Size::new(840., 540.),
             initial_install_attempted: false,
-        };
-        a.scan();
-        a
+        }
     }
     fn dark(&self) -> bool {
         match self.settings.theme.as_str() {
@@ -319,8 +321,8 @@ impl App {
         self.rows = dependencies::empty();
         self.launch(Kind::Scan, dependencies::scan);
     }
-    fn install_missing(&mut self) {
-        if self.busy() || dependencies::missing_install_indices(&self.rows).is_empty() {
+    fn install_missing(&mut self, choice: Install) {
+        if self.busy() || dependencies::missing_install_indices(&self.rows, choice).is_empty() {
             return;
         }
         self.initial_install_attempted = true;
@@ -328,7 +330,9 @@ impl App {
         self.dependency_log.clear();
         self.dependency_detail.clear();
         self.dependency_progress = 0.;
-        self.launch(Kind::Update, |tx, _| dependencies::install_missing(tx));
+        self.launch(Kind::Update, move |tx, _| {
+            dependencies::install_missing(tx, choice)
+        });
     }
     fn upgrade_dependency(&mut self, index: usize) {
         if self.busy() {
@@ -449,21 +453,51 @@ impl App {
             VIDEO
         }
     }
+    fn diagnostic_problem(&self, purpose: Purpose) -> Option<&'static str> {
+        if self.updating() || self.downloading() {
+            return Some("Wait for the current operation to finish.");
+        }
+        if self.busy() && self.rows.iter().take(2).any(|row| !row.checked) {
+            return Some("Checking local tools…");
+        }
+        if dependencies::tools_for(&self.rows, purpose).is_none() {
+            return Some("Check yt-dlp on the Dependencies tab.");
+        }
+        if purpose == Purpose::TestSignIn && self.draft.credential_path.trim().is_empty() {
+            return Some("Choose a browser profile or cookie file first.");
+        }
+        check_link_problem(&self.check_link, purpose)
+    }
+
     fn start(&mut self, purpose: Purpose) {
         if let Some(worker) = &self.worker {
-            if worker.kind == Kind::Scan && self.can_start() {
+            if worker.kind == Kind::Scan
+                && dependencies::tools_for(&self.rows, purpose).is_some()
+                && self.pending_media.is_none()
+            {
                 // Yield optional checks to the requested media task.
                 self.pending_media = Some(purpose);
-                self.status = "Preparing download…".into();
+                self.page = Page::Main;
+                self.status = if purpose == Purpose::Download {
+                    "Preparing download…"
+                } else {
+                    "Preparing check…"
+                }
+                .into();
                 worker.cancel.store(true, Ordering::Release);
             }
             return;
         }
-        let Some(tools) = dependencies::tools(&self.rows) else {
+        let Some(tools) = dependencies::tools_for(&self.rows, purpose) else {
             self.status = "Required dependencies need attention".into();
             return;
         };
-        let batch = match Batch::from_input(&self.links) {
+        let input = if purpose == Purpose::Download {
+            &self.links
+        } else {
+            &self.check_link
+        };
+        let batch = match Batch::from_input(input) {
             Ok(b) => b,
             Err(e) => {
                 self.status = "Invalid video links".into();
@@ -471,7 +505,11 @@ impl App {
                 return;
             }
         };
-        let media = self.media();
+        let media = if purpose == Purpose::Download {
+            self.media()
+        } else {
+            Media::default()
+        };
         if let Err(e) = media.validate() {
             self.status = "Invalid download settings".into();
             self.detail = e;
@@ -493,7 +531,11 @@ impl App {
             target: PathBuf::from(&self.folder),
             media,
             tools,
-            auth: self.auth(),
+            auth: if purpose == Purpose::Inspect {
+                None
+            } else {
+                self.auth()
+            },
             alternative_clients: self.settings.alternative_clients,
             diagnostics: self.settings.diagnostics,
             client,
@@ -505,9 +547,11 @@ impl App {
         self.page = Page::Main;
         self.details |= purpose != Purpose::Download;
         self.status = "Connecting…".into();
-        self.settings.folder = self.folder.clone();
-        if let Err(e) = settings::save(&self.settings) {
-            self.detail = format!("Could not save folder: {e}");
+        if purpose == Purpose::Download {
+            self.settings.folder = self.folder.clone();
+            if let Err(e) = settings::save(&self.settings) {
+                self.detail = format!("Could not save folder: {e}");
+            }
         }
         self.launch(Kind::Media(purpose), move |tx, flag| {
             engine::run_batch(request, tx, flag)
@@ -583,22 +627,23 @@ impl App {
         self.dependency_progress = if ok { 100. } else { 0. };
         self.dependency_detail.clear();
         let ready = self.ready();
-        if !ready && !self.settings.setup_complete && self.page == Page::Main {
+        if !ready
+            && !self.settings.setup_complete
+            && self.page == Page::Main
+            && self.pending_media.is_none()
+        {
             self.page = Page::Dependencies;
         }
         if kind == Kind::Scan
             && !ready
             && !self.settings.setup_complete
+            && self.pending_media.is_none()
             && !self.initial_install_attempted
             && self.close_after.is_none()
-            && self
-                .rows
-                .iter()
-                .all(|row| row.status != "Checking…" && row.status != "Check cancelled")
-            && !dependencies::missing_install_indices(&self.rows).is_empty()
+            && !dependencies::missing_install_indices(&self.rows, Install::Required).is_empty()
             && linkdrop_core::package_updates::install_manager().is_some()
         {
-            self.install_missing();
+            self.install_missing(Install::Required);
             return;
         }
         // Cancelling optional probes for a download does not invalidate
@@ -609,22 +654,25 @@ impl App {
                 self.settings.setup_complete = false;
                 self.dependency_status =
                     format!("Setup verified but could not save completion: {e}");
-            } else if self.page == Page::Dependencies {
-                self.page = Page::Main;
             }
         }
-        self.status = if ready {
-            "Ready to download"
-        } else {
-            "Required dependencies need attention"
-        }
-        .into();
-        if !ready {
-            self.detail = "Open Settings > General > Manage dependencies.".into();
-        } else if self.detail == "Open Settings > General > Manage dependencies." {
-            self.detail.clear();
-        }
+        self.status = self.tool_summary();
     }
+
+    fn tool_summary(&self) -> String {
+        if self.ready() {
+            return "Ready to download".into();
+        }
+        let missing: Vec<_> = self
+            .rows
+            .iter()
+            .take(2)
+            .filter(|row| !row.usable)
+            .map(|row| row.name)
+            .collect();
+        format!("Check {}", missing.join(" and "))
+    }
+
     fn tick(&mut self) -> Task<Message> {
         let mut events = Vec::new();
         let mut disconnected = false;
@@ -658,6 +706,13 @@ impl App {
                 }
                 Event::Status(s) => {
                     if dep {
+                        if kind == Some(Kind::Scan) && self.pending_media.is_none() {
+                            self.status = if self.ready() {
+                                format!("Ready to download · {s}")
+                            } else {
+                                s.clone()
+                            };
+                        }
                         self.dependency_status = s;
                         self.dependency_progress = 0.;
                         self.dependency_detail.clear()
@@ -776,20 +831,30 @@ impl App {
             Message::Cancel => self.cancel(),
             Message::WindowResized(size) => self.window_size = size,
             Message::ToggleDetails => self.details = !self.details,
-            Message::ShowSettings => {
-                if !self.downloading() {
-                    self.draft = self.settings.clone();
-                    self.tab = 0;
-                    self.page = Page::Settings;
-                    self.detail.clear();
+            Message::ShowSettings(page) => {
+                if self.downloading() {
+                    return Task::none();
                 }
-            }
-            Message::Tab(i) => {
-                self.tab = i;
+                if self.page == Page::Main {
+                    self.draft = self.settings.clone();
+                    self.check_link = self
+                        .links
+                        .split([',', '\n', '\r'])
+                        .map(str::trim)
+                        .find(|s| !s.is_empty())
+                        .unwrap_or_default()
+                        .into();
+                }
+                // Tabs share one draft. Opening Dependencies only reads the current scan.
+                self.page = page;
                 self.detail.clear();
-                if i == 1 {
+                if page == Page::Preferences && self.draft.sign_in == "Use my browser" {
                     self.refresh_profiles();
                 }
+                return iced::widget::operation::snap_to(
+                    "settings-body",
+                    iced::widget::scrollable::RelativeOffset::START,
+                );
             }
             Message::Theme(s) => self.draft.theme = s,
             Message::SignIn(s) => {
@@ -840,31 +905,20 @@ impl App {
                 }
             }
             Message::Back => {
-                if self.page == Page::Dependencies {
-                    if self.settings.setup_complete && !self.busy() {
-                        self.page = Page::Settings;
-                    }
-                } else {
-                    self.page = Page::Main;
-                    self.detail.clear();
-                }
+                self.page = Page::Main;
+                self.detail.clear();
             }
-            Message::Inspect => {
-                if self.save_draft() {
-                    self.start(Purpose::Inspect);
-                }
+            Message::CheckLink(value) => {
+                self.check_link = value;
+                self.detail.clear();
             }
-            Message::Test => {
-                if self.save_draft() {
-                    self.start(Purpose::TestSignIn);
+            Message::Diagnostic(purpose) => {
+                if self.diagnostic_problem(purpose).is_none() && self.save_draft() {
+                    self.start(purpose);
                 }
-            }
-            Message::Dependencies => {
-                self.page = Page::Dependencies;
-                self.scan()
             }
             Message::Check => self.scan(),
-            Message::InstallMissing => self.install_missing(),
+            Message::InstallMissing(choice) => self.install_missing(choice),
             Message::UpgradeDependency(index) => self.upgrade_dependency(index),
             Message::DependencyLink(url) => {
                 if let Err(e) = open::that(url) {
@@ -878,6 +932,54 @@ impl App {
             }
         }
         Task::none()
+    }
+}
+
+fn check_link_problem(input: &str, purpose: Purpose) -> Option<&'static str> {
+    let batch = Batch::from_input(input).ok();
+    let link = batch
+        .as_ref()
+        .filter(|batch| batch.total() == 1)
+        .and_then(Batch::current);
+    if purpose == Purpose::TestSignIn && !link.is_some_and(linkdrop_core::is_direct_youtube) {
+        Some("Enter one direct YouTube video link to test access.")
+    } else if link.is_none() {
+        Some("Enter one video link to see available formats.")
+    } else {
+        None
+    }
+}
+
+#[test]
+fn checks_require_one_link_and_keep_sign_in_scoped() {
+    let youtube = "https://youtu.be/dQw4w9WgXcQ";
+    let other = "https://example.org/a";
+    assert!(check_link_problem("", Purpose::Inspect).is_some());
+    assert!(check_link_problem(other, Purpose::Inspect).is_none());
+    assert!(check_link_problem(other, Purpose::TestSignIn).is_some());
+    assert!(check_link_problem(youtube, Purpose::TestSignIn).is_none());
+    assert!(check_link_problem(&format!("{youtube},{other}"), Purpose::TestSignIn).is_some());
+}
+
+#[test]
+fn settings_tabs_reuse_the_startup_results_and_draft() {
+    let mut app = App::initial_state(Arc::new(tempfile::tempfile().unwrap()), Settings::default());
+    app.rows[0].version = "cached".into();
+    app.links = "https://example.org/a, https://example.org/b".into();
+    let _ = app.update(Message::ShowSettings(Page::Preferences));
+    app.draft.theme = "Dark".into();
+    for page in [
+        Page::Dependencies,
+        Page::About,
+        Page::Preferences,
+        Page::Dependencies,
+    ] {
+        let _ = app.update(Message::ShowSettings(page));
+        assert_eq!(app.page, page);
+        assert!(app.worker.is_none());
+        assert_eq!(app.rows[0].version, "cached");
+        assert_eq!(app.draft.theme, "Dark");
+        assert_eq!(app.check_link, "https://example.org/a");
     }
 }
 

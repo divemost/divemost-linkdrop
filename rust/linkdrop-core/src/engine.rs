@@ -67,7 +67,7 @@ impl Default for Media {
 #[derive(Debug, Clone)]
 pub struct Tools {
     pub ytdlp: PathBuf,
-    pub ffmpeg: PathBuf,
+    pub ffmpeg: Option<PathBuf>,
     pub runtime: Option<JsRuntime>,
 }
 #[derive(Debug, Clone)]
@@ -257,7 +257,20 @@ pub fn arguments(r: &Request, link: &str, auth: Option<&Auth>, client: &str) -> 
     .iter()
     .map(|s| s.to_string())
     .collect();
-    a.extend(["--ffmpeg-location".into(),r.tools.ffmpeg.parent().unwrap_or(&r.tools.ffmpeg).to_string_lossy().into_owned(),"-P".into(),r.target.to_string_lossy().into_owned(),"-o".into(),r.media.output_template(link),"--progress-template".into(),"download:LINKDROP:%(progress._percent_str)s | %(progress._speed_str)s | ETA %(progress._eta_str)s".into()]);
+    if r.purpose == Purpose::Download {
+        if let Some(dir) = r.tools.ffmpeg.as_deref().and_then(Path::parent) {
+            a.extend([
+                "--ffmpeg-location".into(),
+                dir.to_string_lossy().into_owned(),
+            ]);
+        }
+        a.extend([
+            "-P".into(), r.target.to_string_lossy().into_owned(),
+            "-o".into(), r.media.output_template(link),
+            "--progress-template".into(),
+            "download:LINKDROP:%(progress._percent_str)s | %(progress._speed_str)s | ETA %(progress._eta_str)s".into(),
+        ]);
+    }
     if let Some(runtime) = &r.tools.runtime {
         a.extend(["--js-runtimes".into(), runtime.argument()]);
     }
@@ -806,7 +819,9 @@ fn resolve_media_links(tools: &mut Tools) {
             }
         }
     }
-    resolve(&mut tools.ffmpeg);
+    if let Some(path) = &mut tools.ffmpeg {
+        resolve(path);
+    }
     if let Some(JsRuntime::Deno(path) | JsRuntime::Node(path)) = &mut tools.runtime {
         resolve(path);
     }
@@ -816,11 +831,11 @@ pub fn run_batch(mut r: Request, tx: Sender, cancel: Arc<AtomicBool>) {
     #[cfg(windows)]
     resolve_media_links(&mut r.tools);
     let result = (|| -> Result<(String, bool), String> {
-        r.media.validate()?;
-        if !r.target.is_absolute() {
-            return Err("Select an absolute download folder.".into());
-        }
         if r.purpose == Purpose::Download {
+            r.media.validate()?;
+            if !r.target.is_absolute() {
+                return Err("Select an absolute download folder.".into());
+            }
             std::fs::create_dir_all(&r.target).map_err(|e| e.to_string())?;
         }
         if r.purpose == Purpose::TestSignIn
@@ -872,13 +887,24 @@ pub fn run_batch(mut r: Request, tx: Sender, cancel: Arc<AtomicBool>) {
             let success = loop {
                 let client = &clients[index];
                 // Check that selected tools still exist before opening browser credentials.
-                let ffprobe = crate::dependencies::sibling_ffprobe(&r.tools.ffmpeg)
-                    .ok_or("Invalid FFmpeg directory.")?;
-                for path in [&r.tools.ytdlp, &r.tools.ffmpeg, &ffprobe] {
-                    crate::trust::validate(path).map_err(|_| {
-                        "Dependency missing or unusable. Recheck Manage dependencies."
-                    })?;
-                }
+                let ffprobe = if r.purpose == Purpose::Download {
+                    let ffmpeg = r
+                        .tools
+                        .ffmpeg
+                        .as_deref()
+                        .ok_or("FFmpeg is required for downloads.")?;
+                    let probe = crate::dependencies::sibling_ffprobe(ffmpeg)
+                        .ok_or("Invalid FFmpeg directory.")?;
+                    for path in [ffmpeg, probe.as_path()] {
+                        crate::trust::validate(path)
+                            .map_err(|_| "Check FFmpeg and FFprobe in Manage dependencies.")?;
+                    }
+                    Some(probe)
+                } else {
+                    None
+                };
+                crate::trust::validate(&r.tools.ytdlp)
+                    .map_err(|_| "Check yt-dlp in Manage dependencies.")?;
                 if r.tools
                     .runtime
                     .as_ref()
@@ -937,7 +963,11 @@ pub fn run_batch(mut r: Request, tx: Sender, cancel: Arc<AtomicBool>) {
                             }
                         } else if !active_auth {
                             let target = r.target.to_string_lossy();
-                            let clean = line.replace(target.as_ref(), "[download folder]");
+                            let clean = if target.is_empty() {
+                                line.to_owned()
+                            } else {
+                                line.replace(target.as_ref(), "[download folder]")
+                            };
                             log(&tx, clean);
                         }
                     },
@@ -953,9 +983,9 @@ pub fn run_batch(mut r: Request, tx: Sender, cancel: Arc<AtomicBool>) {
                     break false;
                 }
                 if result.success {
-                    if let Some(snapshot) = &snapshot {
+                    if let (Some(snapshot), Some(ffprobe)) = (&snapshot, &ffprobe) {
                         send(&tx, Event::Status(format!("{prefix}Verifying media…")));
-                        match snapshot.verify(&final_report, &ffprobe, &r.media, &cancel) {
+                        match snapshot.verify(&final_report, ffprobe, &r.media, &cancel) {
                             Ok(crate::output::FileOutcome::Downloaded) => {}
                             Ok(crate::output::FileOutcome::Existing) => {
                                 existing = true;
@@ -1017,11 +1047,12 @@ pub fn run_batch(mut r: Request, tx: Sender, cancel: Arc<AtomicBool>) {
             );
             if r.purpose != Purpose::Download {
                 return Ok((
-                    if success {
-                        "Diagnostic complete".into()
-                    } else {
-                        "Diagnostic failed".into()
-                    },
+                    match (r.purpose, success) {
+                        (Purpose::TestSignIn, true) => "This video is accessible. Public videos may also work without signing in.",
+                        (Purpose::TestSignIn, false) => "Could not access this video. Check the YouTube link and selected sign-in method.",
+                        (_, true) => "Available formats are in Download details. No files were downloaded.",
+                        (_, false) => "Could not list formats. Check the link and Download details.",
+                    }.into(),
                     success,
                 ));
             }
@@ -1051,7 +1082,7 @@ mod tests {
             media: Media::default(),
             tools: Tools {
                 ytdlp: "yt-dlp".into(),
-                ffmpeg: "/tools/ffmpeg".into(),
+                ffmpeg: Some("/tools/ffmpeg".into()),
                 runtime: Some(JsRuntime::Deno("/tools/deno".into())),
             },
             auth: None,
@@ -1079,9 +1110,9 @@ mod tests {
         let links = dir.path().join("links");
         std::fs::create_dir(&links).unwrap();
         let mut r = request();
-        r.tools.ffmpeg = links.join("../ffmpeg.exe");
+        r.tools.ffmpeg = Some(links.join("../ffmpeg.exe"));
         let node = links.join("../node.exe");
-        std::fs::write(&r.tools.ffmpeg, []).unwrap();
+        std::fs::write(r.tools.ffmpeg.as_ref().unwrap(), []).unwrap();
         std::fs::write(&node, []).unwrap();
         r.tools.runtime = Some(JsRuntime::Node(node.clone()));
         resolve_media_links(&mut r.tools);
@@ -1122,7 +1153,9 @@ mod tests {
         for purpose in [Purpose::Inspect, Purpose::TestSignIn] {
             r.purpose = purpose;
             let a = arguments(&r, link, None, "default");
-            assert!(!a.iter().any(|v| v.contains("LINKDROP_FILE:")));
+            assert!(!a
+                .iter()
+                .any(|v| v.contains("LINKDROP_FILE:") || v == "--ffmpeg-location" || v == "-P"));
         }
     }
     #[test]
