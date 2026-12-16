@@ -1,0 +1,29 @@
+Linkdrop 0.25.0-alpha.1 | Windows x64 test build
+Source commit 8e1a99504c6a4f85627ff262b86cf91fb129ecba
+Base commit b4aa4c4ac7d19e6f9450d295eda224c08afe0db0
+Built from rust/ with Rust 1.100.1 and MinGW on Debian 13
+CARGO_PROFILE_RELEASE_OPT_LEVEL=1 cargo build --locked --release --target x86_64-pc-windows-gnu -j3
+
+This is an unsigned development build. Extract it and verify the checksum
+using Get-FileHash .\Linkdrop.exe -Algorithm SHA256 in PowerShell.
+Run Linkdrop.exe as a normal user. Required media tools are installed
+separately. On first run Linkdrop can use WinGet if required tools are missing.
+For a test without package changes, use an account with yt-dlp, FFmpeg and
+FFprobe already installed. Deno or compatible Node.js is optional.
+
+Windows checks still needed
+1. Keep typing in another app during startup, then during Check again under
+   Settings > General > Manage dependencies. Watch for focus changes or
+   transient consoles. Record the tool version and install method if seen.
+2. With media you have permission to save, try a video with separate tracks
+   and a 192 kbps MP3 in a folder with spaces and non-ASCII characters.
+   Confirm playback, completion, repeat-file reporting, and cancellation.
+3. At 100%, 125%, 150% and 200% scaling, review dropdowns, scrolling and
+   the action row in normal and maximized windows with both themes.
+4. Check profile discovery without supplying credentials. Do not send cookie
+   files, private links or credentials with bug reports.
+
+Validation on Linux included real local downloads, a DASH merge, MP3
+conversion, MKV remux, cancellation, profile fixtures, and native GUI tests.
+The Windows executable and tests were cross-compiled. Windows interactivity
+and macOS application behavior have not been verified on this revision.
