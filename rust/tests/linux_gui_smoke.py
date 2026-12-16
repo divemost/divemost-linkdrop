@@ -153,7 +153,7 @@ with tempfile.TemporaryDirectory(prefix="linkdrop-linux-test-") as directory:
         capture(win, "02-download-complete")
         click(win, 95, 372)
         capture(win, "09-normal-details")
-        click(win, 95, 276)
+        click(win, 95, 285)
         # Maximize the actual window and inspect both disclosure states.
         # The compact content is centered inside the larger viewport.
         activate(win)
@@ -179,6 +179,15 @@ with tempfile.TemporaryDirectory(prefix="linkdrop-linux-test-") as directory:
         # second capture; the dropdown interaction itself is not asserted here.
         data = json.loads(settings.read_text())
         data["theme"] = "Dark"
+        # Empty test files are sufficient for discovery. Never open a real browser profile.
+        for browser in (".mozilla/firefox", ".librewolf"):
+            profile = home / browser / "abc12345.default"
+            profile.mkdir(parents=True)
+            (profile / "cookies.sqlite").touch()
+            (profile.parent / "profiles.ini").write_text(
+                "[Profile0]\nName=Personal\nIsRelative=1\nPath=abc12345.default\n")
+        data["sign_in"] = "Use my browser"
+        data["credential_path"] = str(profile)  # LibreWolf, not the first result
         settings.write_text(json.dumps(data))
         proc = launch(env, "restart-dark")
         win = wait_for("native window after restart", lambda: window_id(proc))

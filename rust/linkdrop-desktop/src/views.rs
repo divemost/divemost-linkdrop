@@ -559,12 +559,6 @@ impl App {
                         .spacing(10),
                     );
                     content=content.push(text("Saving authorizes future direct YouTube retries with this method. Do not share cookie files or use another person's browser profile.").size(13).color(muted));
-                    content = content.push(fixed_action(
-                        "Save and test connection",
-                        (!self.busy() && self.ready()).then_some(Message::Test),
-                        false,
-                        235.,
-                    ));
                 }
             }
             _ => {
@@ -627,6 +621,14 @@ impl App {
         }
         page.push(
             row![
+                (self.tab == 1 && self.draft.sign_in != "No sign-in fallback").then(|| {
+                    fixed_action(
+                        "Save and test connection",
+                        (!self.busy() && self.ready()).then_some(Message::Test),
+                        false,
+                        235.,
+                    )
+                }),
                 space::horizontal(),
                 fixed_action("Cancel", Some(Message::Back), false, 100.),
                 fixed_action("Save", Some(Message::Save), true, 130.)

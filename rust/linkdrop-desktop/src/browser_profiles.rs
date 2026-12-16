@@ -11,6 +11,7 @@ use std::{
 pub struct Profile {
     pub browser: &'static str,
     pub path: PathBuf,
+    name: Option<String>,
 }
 impl std::fmt::Display for Profile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -19,12 +20,13 @@ impl std::fmt::Display for Profile {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("Profile");
-        let readable = name
+        let fallback = name
             .split_once('.')
             .filter(|(prefix, _)| {
                 prefix.len() == 8 && prefix.bytes().all(|b| b.is_ascii_alphanumeric())
             })
             .map_or(name, |(_, suffix)| suffix);
+        let readable = self.name.as_deref().unwrap_or(fallback);
         let short: String = readable.chars().take(17).collect();
         let ellipsis = if readable.chars().count() > 17 {
             "…"
@@ -38,6 +40,7 @@ impl std::fmt::Display for Profile {
 fn add_profile(
     browser: &'static str,
     path: &Path,
+    name: Option<&str>,
     preferred: bool,
     seen: &mut HashSet<PathBuf>,
     result: &mut Vec<Profile>,
@@ -52,6 +55,7 @@ fn add_profile(
         let profile = Profile {
             browser,
             path: path.to_owned(),
+            name: name.map(str::to_owned),
         };
         if preferred {
             result.insert(0, profile);
@@ -79,11 +83,17 @@ fn discover_root(
                     continue;
                 }
                 let mut path = None;
+                let mut name = None;
                 let mut relative = true;
                 let mut preferred = false;
                 for line in contents.lines().map(str::trim) {
                     if let Some(value) = line.strip_prefix("Path=") {
                         path = Some(value);
+                    } else if let Some(value) = line.strip_prefix("Name=") {
+                        let value = value.trim();
+                        if !value.is_empty() && !value.chars().any(char::is_control) {
+                            name = Some(value);
+                        }
                     } else if line == "IsRelative=0" {
                         relative = false;
                     } else if line == "Default=1" {
@@ -97,17 +107,17 @@ fn discover_root(
                         PathBuf::from(path)
                     };
                     if path.is_absolute() {
-                        add_profile(browser, &path, preferred, seen, result);
+                        add_profile(browser, &path, name, preferred, seen, result);
                     }
                 }
             }
         }
     }
     for folder in [root.to_owned(), root.join("Profiles")] {
-        add_profile(browser, &folder, false, seen, result);
+        add_profile(browser, &folder, None, false, seen, result);
         if let Ok(entries) = fs::read_dir(folder) {
             for entry in entries.take(256).flatten() {
-                add_profile(browser, &entry.path(), false, seen, result);
+                add_profile(browser, &entry.path(), None, false, seen, result);
             }
         }
     }
@@ -168,6 +178,7 @@ mod tests {
     fn profile_label_omits_random_directory_prefix() {
         let profile = Profile {
             browser: "LibreWolf",
+            name: None,
             path: "2ngvai7w.default-default".into(),
         };
         assert_eq!(profile.to_string(), "LibreWolf — default-default");
@@ -188,7 +199,7 @@ mod tests {
         fs::write(
             root.join("profiles.ini"),
             format!(
-                "[Profile0]\nIsRelative=1\nPath=Profiles/local\n[Profile1]\nIsRelative=0\nPath={}\nDefault=1\n",
+                "[Profile0]\nIsRelative=1\nPath=Profiles/local\n[Profile1]\nName=Work and school\nIsRelative=0\nPath={}\nDefault=1\n",
                 external.display()
             ),
         )
@@ -196,6 +207,7 @@ mod tests {
         let mut profiles = Vec::new();
         discover_root("Firefox", &root, &mut HashSet::new(), &mut profiles);
         assert_eq!(profiles.len(), 2);
+        assert_eq!(profiles[0].to_string(), "Firefox — Work and school");
         assert_eq!(
             fs::canonicalize(&profiles[0].path).unwrap(),
             fs::canonicalize(external).unwrap()
