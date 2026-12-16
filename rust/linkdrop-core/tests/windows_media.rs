@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Opt-in Windows integration test with real media tools and loopback fixtures.
-#![cfg(windows)]
+//! Opt-in cross-platform integration test with real media tools and loopback fixtures.
 use linkdrop_core::{
     engine::{self, Content, Event, Format, Media, Purpose, Request, Tools},
     Batch,
@@ -11,19 +10,28 @@ use std::{
 };
 
 #[test]
-#[ignore = "requires local media fixture and installed yt-dlp/FFmpeg; run by Windows preview CI"]
-fn real_windows_media_pipeline() {
+#[ignore = "requires local media fixture and installed yt-dlp/FFmpeg; run rust/tests/windows_media_smoke.py"]
+fn real_media_pipeline() {
     let path = |name| PathBuf::from(std::env::var_os(name).expect(name));
     let url = std::env::var("LINKDROP_TEST_URL").unwrap();
     let target = path("LINKDROP_TEST_OUTPUT");
-    for media in [
+    for (index, media) in [
         Media::default(),
         Media {
             content: Content::AudioOnly,
             format: Format::Mp3,
+            bitrate: Some(192),
             ..Media::default()
         },
-    ] {
+        Media {
+            format: Format::Mkv,
+            ..Media::default()
+        },
+        Media::default(), // Repeat the MP4 to exercise existing-file detection.
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let request = Request {
             batch: Batch::from_input(&url).unwrap(),
             target: target.clone(),
@@ -48,7 +56,13 @@ fn real_windows_media_pipeline() {
             match event {
                 Event::Log(line) => println!("{line}"),
                 Event::Finished(message, ok) => {
-                    assert!(ok, "Windows download failed: {message}");
+                    assert!(ok, "Download failed: {message}");
+                    let expected = if index == 3 {
+                        "0 downloaded, 1 already existed"
+                    } else {
+                        "1 downloaded, 0 already existed"
+                    };
+                    assert!(message.starts_with(expected), "{message}");
                     finished = true;
                 }
                 _ => {}
@@ -61,7 +75,7 @@ fn real_windows_media_pipeline() {
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .collect::<Vec<_>>();
-    for extension in ["mp4", "mp3"] {
+    for extension in ["mp4", "mp3", "mkv"] {
         assert_eq!(
             names
                 .iter()

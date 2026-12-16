@@ -41,6 +41,8 @@ jobs:
             npm install --prefix "$RUNNER_TEMP/linkdrop-deno" 'deno@2.9.9'
             echo "$RUNNER_TEMP/linkdrop-deno/node_modules/.bin" >> "$GITHUB_PATH"
           fi
+      - name: Verify Unicode paths, media conversion and repeat downloads
+        run: python3 rust/tests/windows_media_smoke.py
       - name: Exercise actual GUI and local media pipeline
         run: |
           mkdir -p linux-evidence

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Run the real Windows media pipeline against a Unicode loopback fixture."""
+"""Run the real media pipeline on Windows or Unix against a Unicode loopback fixture."""
 import functools
 import http.server
 import os
