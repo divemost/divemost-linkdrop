@@ -472,6 +472,7 @@ pub fn upgrade_args(p: &Package) -> Option<Vec<String>> {
             p.scope?,
             "--accept-source-agreements",
             "--accept-package-agreements",
+            "--silent",
             "--disable-interactivity",
         ],
         Manager::Homebrew => vec!["upgrade", "--formula", p.id],
@@ -511,6 +512,7 @@ pub fn install_args(manager: Manager, index: usize) -> Option<Vec<String>> {
             "user",
             "--accept-source-agreements",
             "--accept-package-agreements",
+            "--silent",
             "--disable-interactivity",
         ],
         Manager::Homebrew => vec!["install", *["yt-dlp", "ffmpeg", "deno", "node"].get(index)?],
@@ -598,6 +600,7 @@ mod tests {
         let args = install_args(Manager::WinGet, 2).unwrap();
         assert_eq!(&args[..3], ["install", "--id", "DenoLand.Deno"]);
         assert!(args.contains(&"--exact".into()));
+        assert!(args.contains(&"--silent".into()));
         assert!(install_args(Manager::Apt, 0).is_none());
         assert!(install_args(Manager::Homebrew, 9).is_none());
     }
@@ -662,6 +665,7 @@ mod tests {
                 "user",
                 "--accept-source-agreements",
                 "--accept-package-agreements",
+                "--silent",
                 "--disable-interactivity"
             ]
         );
