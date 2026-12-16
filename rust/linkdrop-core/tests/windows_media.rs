@@ -14,33 +14,47 @@ use std::{
 fn real_media_pipeline() {
     let path = |name| PathBuf::from(std::env::var_os(name).expect(name));
     let url = std::env::var("LINKDROP_TEST_URL").unwrap();
+    let dash = std::env::var("LINKDROP_TEST_DASH").unwrap();
     let target = path("LINKDROP_TEST_OUTPUT");
-    for (index, media) in [
-        Media::default(),
-        Media {
-            content: Content::AudioOnly,
-            format: Format::Mp3,
-            bitrate: Some(192),
-            ..Media::default()
-        },
-        Media {
-            format: Format::Mkv,
-            ..Media::default()
-        },
-        Media::default(), // Repeat the MP4 to exercise existing-file detection.
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (source, media, existing) in [
+        (&url, Media::default(), false),
+        (
+            &url,
+            Media {
+                content: Content::AudioOnly,
+                format: Format::Mp3,
+                bitrate: Some(192),
+                ..Media::default()
+            },
+            false,
+        ),
+        (
+            &url,
+            Media {
+                format: Format::Mkv,
+                ..Media::default()
+            },
+            false,
+        ),
+        (&url, Media::default(), true),
+        (
+            &dash,
+            Media {
+                resolution: Some(360),
+                ..Media::default()
+            },
+            false,
+        ),
+    ] {
         let request = Request {
-            batch: Batch::from_input(&url).unwrap(),
+            batch: Batch::from_input(source).unwrap(),
             target: target.clone(),
             media,
             tools: Tools {
                 ytdlp: path("LINKDROP_TEST_YTDLP"),
                 ffmpeg: path("LINKDROP_TEST_FFMPEG"),
                 // An optional runtime may disappear after the startup scan.
-                runtime: (index == 0).then(|| JsRuntime::Deno(target.join("missing-deno"))),
+                runtime: existing.then(|| JsRuntime::Deno(target.join("missing-deno"))),
             },
             auth: None,
             alternative_clients: false,
@@ -53,12 +67,17 @@ fn real_media_pipeline() {
             engine::run_batch(request, tx, Arc::new(AtomicBool::new(false)));
         });
         let mut finished = false;
+        let mut progress = false;
         for event in rx {
             match event {
                 Event::Log(line) => println!("{line}"),
+                Event::Progress(percent, detail) => {
+                    assert!((0.0..=100.0).contains(&percent));
+                    progress |= detail.contains(" | ") && detail.contains(" | ETA ");
+                }
                 Event::Finished(message, ok) => {
                     assert!(ok, "Download failed: {message}");
-                    let expected = if index == 3 {
+                    let expected = if existing {
                         "0 downloaded, 1 already existed"
                     } else {
                         "1 downloaded, 0 already existed"
@@ -71,19 +90,23 @@ fn real_media_pipeline() {
         }
         worker.join().unwrap();
         assert!(finished);
+        assert!(
+            existing || progress,
+            "Missing download progress, speed or ETA"
+        );
     }
     let names = std::fs::read_dir(&target)
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .collect::<Vec<_>>();
-    for extension in ["mp4", "mp3", "mkv"] {
+    for (extension, count) in [("mp4", 2), ("mp3", 1), ("mkv", 1)] {
         assert_eq!(
             names
                 .iter()
                 .filter(|p| p.extension().is_some_and(|ext| ext == extension))
                 .count(),
-            1,
-            "Expected one completed {extension} file"
+            count,
+            "Unexpected number of completed {extension} files"
         );
     }
 }
