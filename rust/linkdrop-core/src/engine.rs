@@ -794,7 +794,27 @@ fn run_inner(
         captured,
     })
 }
+// yt-dlp launches these tools itself. Match the targets used by probe_path,
+// including the directory containing FFprobe, without resolving links on
+// the UI thread or changing the paths tracked for package management.
+#[cfg(windows)]
+fn resolve_media_links(tools: &mut Tools) {
+    fn resolve(path: &mut PathBuf) {
+        if path.is_absolute() {
+            if let Ok(target) = std::fs::canonicalize(&*path) {
+                *path = target;
+            }
+        }
+    }
+    resolve(&mut tools.ffmpeg);
+    if let Some(JsRuntime::Deno(path) | JsRuntime::Node(path)) = &mut tools.runtime {
+        resolve(path);
+    }
+}
+
 pub fn run_batch(mut r: Request, tx: Sender, cancel: Arc<AtomicBool>) {
+    #[cfg(windows)]
+    resolve_media_links(&mut r.tools);
     let result = (|| -> Result<(String, bool), String> {
         r.media.validate()?;
         if !r.target.is_absolute() {
@@ -1045,6 +1065,27 @@ mod tests {
             .any(|v| v == "--cookies-from-browser" || v == "--extractor-args"));
         assert_eq!(a[a.len() - 2], "--");
         assert_eq!(a.last().unwrap(), "https://example.org/a?x=1&z=2");
+    }
+    #[cfg(windows)]
+    #[test]
+    fn child_tool_arguments_use_resolved_media_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let links = dir.path().join("links");
+        std::fs::create_dir(&links).unwrap();
+        let mut r = request();
+        r.tools.ffmpeg = links.join("../ffmpeg.exe");
+        let node = links.join("../node.exe");
+        std::fs::write(&r.tools.ffmpeg, []).unwrap();
+        std::fs::write(&node, []).unwrap();
+        r.tools.runtime = Some(JsRuntime::Node(node.clone()));
+        resolve_media_links(&mut r.tools);
+        let args = arguments(&r, "https://youtu.be/dQw4w9WgXcQ", None, "default");
+        let folder = dir.path().canonicalize().unwrap();
+        assert!(args
+            .windows(2)
+            .any(|w| w[0] == "--ffmpeg-location" && w[1] == folder.to_string_lossy()));
+        assert!(args.windows(2).any(|w| w[0] == "--js-runtimes"
+            && w[1] == format!("node:{}", node.canonicalize().unwrap().display())));
     }
     #[test]
     fn optional_runtime_arguments() {

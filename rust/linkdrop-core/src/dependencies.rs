@@ -787,7 +787,12 @@ pub fn upgrade(tx: Sender, index: usize, expected: Package) {
             );
             return false;
         }
-        if index == 1 && sibling_ffprobe(path).is_none_or(|probe| trust::validate(&probe).is_err())
+        #[cfg(windows)]
+        let probe_base = &actual.selected;
+        #[cfg(not(windows))]
+        let probe_base = path;
+        if index == 1
+            && sibling_ffprobe(probe_base).is_none_or(|probe| trust::validate(&probe).is_err())
         {
             engine::log(&tx, "FFprobe missing or unusable; update refused.".into());
             return false;
