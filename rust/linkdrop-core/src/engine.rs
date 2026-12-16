@@ -879,10 +879,16 @@ pub fn run_batch(mut r: Request, tx: Sender, cancel: Arc<AtomicBool>) {
                         "Dependency missing or unusable. Recheck Manage dependencies."
                     })?;
                 }
-                if let Some(runtime) = &r.tools.runtime {
-                    crate::trust::validate(runtime.path()).map_err(|_| {
-                        "JavaScript runtime missing or unusable. Recheck Manage dependencies."
-                    })?;
+                if r.tools
+                    .runtime
+                    .as_ref()
+                    .is_some_and(|runtime| crate::trust::validate(runtime.path()).is_err())
+                {
+                    r.tools.runtime = None;
+                    log(
+                        &tx,
+                        "Optional JavaScript runtime unavailable. Continuing without it.".into(),
+                    );
                 }
                 let prepared = if active_auth {
                     Some(crate::credentials::Prepared::new(

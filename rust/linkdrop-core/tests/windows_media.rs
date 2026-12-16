@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Opt-in cross-platform integration test with real media tools and loopback fixtures.
 use linkdrop_core::{
-    engine::{self, Content, Event, Format, Media, Purpose, Request, Tools},
+    engine::{self, Content, Event, Format, JsRuntime, Media, Purpose, Request, Tools},
     Batch,
 };
 use std::{
@@ -39,7 +39,8 @@ fn real_media_pipeline() {
             tools: Tools {
                 ytdlp: path("LINKDROP_TEST_YTDLP"),
                 ffmpeg: path("LINKDROP_TEST_FFMPEG"),
-                runtime: None,
+                // An optional runtime may disappear after the startup scan.
+                runtime: (index == 0).then(|| JsRuntime::Deno(target.join("missing-deno"))),
             },
             auth: None,
             alternative_clients: false,

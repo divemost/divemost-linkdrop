@@ -8,7 +8,7 @@ Linkdrop reuses existing installations of yt-dlp and FFmpeg (including FFprobe).
 For full YouTube support it prefers Deno 2.3+ or falls back to Node.js 22+.
 Other downloads can work without a JavaScript runtime. No media tools are bundled.
 
-Windows uses WinGet, and macOS uses Homebrew if installed. First-run setup
+Windows uses WinGet, and macOS uses Homebrew if installed. When required tools are missing, first-run setup
 attempts to install missing packages once, and Manage dependencies offers
 Install missing and Update actions. It does not install a second copy of an
 already detected or registered tool. Installers may request OS authorization.

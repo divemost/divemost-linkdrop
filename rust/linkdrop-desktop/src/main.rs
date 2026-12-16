@@ -167,18 +167,13 @@ fn chevron(dark: bool, expanded: bool) -> image::Handle {
 
 impl App {
     fn new(lock: Arc<std::fs::File>, settings: Settings) -> Self {
-        let first = !settings.setup_complete;
         let mut a = Self {
             _lock: lock,
             folder: settings.folder.clone(),
             draft: settings.clone(),
             profiles: Vec::new(),
             settings,
-            page: if first {
-                Page::Dependencies
-            } else {
-                Page::Main
-            },
+            page: Page::Main,
             tab: 0,
             links: String::new(),
             content: CONTENT[0].into(),
@@ -286,10 +281,6 @@ impl App {
     }
     fn ready(&self) -> bool {
         dependencies::tools(&self.rows).is_some()
-            && self
-                .rows
-                .iter()
-                .all(|row| row.status != "Checking…" && row.status != "Check cancelled")
     }
     fn can_start(&self) -> bool {
         self.ready() && !self.downloading() && !self.updating()
@@ -457,7 +448,7 @@ impl App {
     fn start(&mut self, purpose: Purpose) {
         if let Some(worker) = &self.worker {
             if worker.kind == Kind::Scan && self.can_start() {
-                // Yield an optional catalog check to the requested media task.
+                // Yield optional checks to the requested media task.
                 self.pending_media = Some(purpose);
                 self.status = "Preparing download…".into();
                 worker.cancel.store(true, Ordering::Release);
@@ -584,7 +575,12 @@ impl App {
         self.dependency_status = msg;
         self.dependency_progress = if ok { 100. } else { 0. };
         self.dependency_detail.clear();
+        let ready = self.ready();
+        if !ready && !self.settings.setup_complete && self.page == Page::Main {
+            self.page = Page::Dependencies;
+        }
         if kind == Kind::Scan
+            && !ready
             && !self.settings.setup_complete
             && !self.initial_install_attempted
             && self.close_after.is_none()
@@ -598,14 +594,15 @@ impl App {
             self.install_missing();
             return;
         }
-        let ready = self.ready();
-        if ready && ok && !self.settings.setup_complete {
+        // Cancelling optional probes for a download does not invalidate
+        // the required tools. Neither does a failed optional install.
+        if ready && !self.settings.setup_complete {
             self.settings.setup_complete = true;
             if let Err(e) = settings::save(&self.settings) {
                 self.settings.setup_complete = false;
                 self.dependency_status =
                     format!("Setup verified but could not save completion: {e}");
-            } else {
+            } else if self.page == Page::Dependencies {
                 self.page = Page::Main;
             }
         }
