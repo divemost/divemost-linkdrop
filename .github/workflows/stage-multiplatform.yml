@@ -1,0 +1,92 @@
+name: Stage and verify the 64-bit Beta 1 packages
+on:
+  push:
+    branches: [release/rust-0.25.0-beta.1]
+    paths: [.github/workflows/stage-multiplatform.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  collect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_ID: 487135636
+      TAG: v0.25.0-beta.1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the exact build outputs
+        run: |
+          set -euo pipefail
+          mkdir staged
+          for record in '50176752748 Linux-x64' '50176752748 Linux-ARM64' '50176752748 Windows-ARM64' '50178166400 macOS-Universal'; do
+            read -r run name <<< "$record"
+            gh run download "$run" -n "$name" --repo "$GITHUB_REPOSITORY" -D staged || { echo "::error::Failed to fetch $name"; exit 1; }
+          done
+          test "$(ls staged | wc -l)" -eq 7
+          (cd staged && sha256sum --strict -c ../distribution/expected.txt)
+          echo "c770058ab4a8461c0824723ab5920111ee50c1e048d24ff7b1aa2b212f986221  distribution/Linkdrop-0.25.0-beta.1-Third-Party-Notices.zip" | sha256sum -c
+          echo "2b2f3211d203fc21d994f747d5dbb5e7a58794caa5d66b0530aed33f7126d80c  distribution/x64/Linkdrop-0.25.0-beta.1-Rust-Windows-x64-Portable.exe" | sha256sum -c
+          echo "ba41acf1f3ea04cc16f55cf934f52d89e984ab5d06499538300dca8ce84fee2a  distribution/x64/Linkdrop-0.25.0-beta.1-Rust-Windows-x64-Setup.exe" | sha256sum -c
+      - name: Upload ten validated files to the empty Beta 1 draft
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" | jq -e '.draft and .prerelease and .target_commitish=="a99423a6e17ce9ef908aaceecdb8a526c44b35a3" and .tag_name=="v0.25.0-beta.1" and (.assets|length)==0'
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" distribution/*-Notices.zip distribution/x64/*.exe staged/Linkdrop-0.25.0-beta.1-*
+  verify:
+    needs: collect
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_ID: 487135636
+      TAG: v0.25.0-beta.1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch all draft assets and verify file identities
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > draft.json
+          jq -e '.draft and .prerelease and .tag_name=="v0.25.0-beta.1" and .target_commitish=="a99423a6e17ce9ef908aaceecdb8a526c44b35a3" and (.assets|length)==10' draft.json
+          mkdir assets
+          cd assets
+          jq -r '.assets[]|[.id,.name,.digest]|@tsv' ../draft.json | while read -r id name digest; do
+            [[ "$name" =~ ^Linkdrop-0\.25\.0-beta\.1-[a-zA-Z0-9.-]+$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/releases/assets/$id" -H 'Accept: application/octet-stream' > "$name"
+            echo "${digest#sha256:}  $name" | sha256sum -c
+          done
+          sha256sum -c <<'HASHES'
+          2b2f3211d203fc21d994f747d5dbb5e7a58794caa5d66b0530aed33f7126d80c  Linkdrop-0.25.0-beta.1-Rust-Windows-x64-Portable.exe
+          ba41acf1f3ea04cc16f55cf934f52d89e984ab5d06499538300dca8ce84fee2a  Linkdrop-0.25.0-beta.1-Rust-Windows-x64-Setup.exe
+          c770058ab4a8461c0824723ab5920111ee50c1e048d24ff7b1aa2b212f986221  Linkdrop-0.25.0-beta.1-Third-Party-Notices.zip
+          HASHES
+      - name: Check platform, app bundles, package contents and launch permissions
+        run: |
+          set -euo pipefail
+          cd assets
+          sha256sum --strict -c ../distribution/expected.txt
+          unzip -tq *Notices.zip
+          for arch in x64 ARM64; do
+            7z x "-o../win-$arch" *Windows-$arch-Setup.exe Linkdrop.exe
+            cmp "../win-$arch/Linkdrop.exe" *Windows-$arch-Portable.exe
+            if [[ "$arch" = x64 ]]; then deb=amd64; machine=x86-64; else deb=arm64; machine=aarch64; fi
+            dpkg-deb -x *Linux-$arch.deb "../linux-$arch"
+            test "$(dpkg-deb -f *Linux-$arch.deb Architecture)" = "$deb"
+            test "$(dpkg-deb -f *Linux-$arch.deb Version)" = 0.25.0~beta.1
+            test -x "../linux-$arch/usr/bin/linkdrop"
+            file "../linux-$arch/usr/bin/linkdrop" | grep -q "ELF 64-bit.*$machine"
+            tar -xzOf *Linux-$arch.tar.gz "Linkdrop-0.25.0-beta.1-Linux-$arch/Linkdrop" | cmp - "../linux-$arch/usr/bin/linkdrop"
+          done
+          python3 ../distribution/verify.py || { echo "::error::Architecture validation failed"; exit 1; }
+      - name: Upload the checksum file to the draft
+        run: |
+          cd assets
+          export LC_ALL=C
+          sha256sum Linkdrop-* > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" | jq -e '.draft and (.assets|length)==10'
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" SHA256SUMS.txt
