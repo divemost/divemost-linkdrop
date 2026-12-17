@@ -78,7 +78,9 @@ enum Message {
     #[cfg(target_os = "linux")]
     LinuxSystemTheme(Option<bool>),
     CloseRequested(window::Id),
-    WindowResized(Size),
+    WindowResized(window::Id, Size),
+    WindowOpened(window::Id),
+    DragSettings,
     #[cfg(windows)]
     Frame(windows_frame::Action),
     Links(String),
@@ -123,6 +125,9 @@ struct App {
     draft: Settings,
     profiles: Vec<browser_profiles::Profile>,
     page: Page,
+    main_id: window::Id,
+    dialog: Option<window::Id>,
+    settings_error: String,
     links: String,
     check_link: String,
     content: String,
@@ -192,6 +197,9 @@ impl App {
             profiles: Vec::new(),
             settings,
             page: Page::Main,
+            main_id: window::Id::unique(),
+            dialog: None,
+            settings_error: String::new(),
             links: String::new(),
             check_link: String::new(),
             content: CONTENT[0].into(),
@@ -259,12 +267,8 @@ impl App {
             }))
             .map(|_| Message::Tick),
             window::close_requests().map(Message::CloseRequested),
-            window::resize_events().map(|(_, size)| Message::WindowResized(size)),
+            window::resize_events().map(|(id, size)| Message::WindowResized(id, size)),
         ];
-        #[cfg(windows)]
-        subscriptions.push(
-            window::open_events().map(|id| Message::Frame(windows_frame::Action::Opened(id))),
-        );
         #[cfg(not(target_os = "linux"))]
         subscriptions.push(iced::system::theme_changes().map(Message::SystemTheme));
         #[cfg(target_os = "linux")]
@@ -488,6 +492,16 @@ impl App {
             VIDEO
         }
     }
+    fn valid_sign_in_path(&self) -> bool {
+        let path = PathBuf::from(&self.draft.credential_path);
+        match self.draft.sign_in.as_str() {
+            "No sign-in fallback" => true,
+            "Use my browser" => path.is_absolute() && path.join("cookies.sqlite").is_file(),
+            "Use an exported cookie file" => path.is_absolute() && path.is_file(),
+            _ => false,
+        }
+    }
+
     fn diagnostic_problem(&self, purpose: Purpose) -> Option<&'static str> {
         if self.updating() || self.downloading() {
             return Some("Wait for the current operation to finish.");
@@ -498,7 +512,10 @@ impl App {
         if dependencies::tools_for(&self.rows, purpose).is_none() {
             return Some("Check yt-dlp on the Dependencies tab.");
         }
-        if purpose == Purpose::TestSignIn && self.draft.credential_path.trim().is_empty() {
+        if purpose == Purpose::TestSignIn
+            && (self.draft.sign_in == "No sign-in fallback"
+                || self.draft.credential_path.trim().is_empty())
+        {
             return Some("Choose a browser profile or cookie file first.");
         }
         check_link_problem(&self.check_link, purpose)
@@ -612,16 +629,10 @@ impl App {
         if self.draft.sign_in == "No sign-in fallback" {
             self.draft.credential_path.clear()
         }
-        if self.draft.sign_in != "No sign-in fallback"
-            && (!PathBuf::from(&self.draft.credential_path).is_absolute()
-                || (self.draft.sign_in == "Use my browser"
-                    && !PathBuf::from(&self.draft.credential_path)
-                        .join("cookies.sqlite")
-                        .is_file())
-                || (self.draft.sign_in == "Use an exported cookie file"
-                    && !PathBuf::from(&self.draft.credential_path).is_file()))
-        {
-            self.detail = "Select a valid cookie file or browser profile.".into();
+        let changed = self.draft.sign_in != self.settings.sign_in
+            || self.draft.credential_path != self.settings.credential_path;
+        if changed && !self.valid_sign_in_path() {
+            self.settings_error = "Select a valid cookie file or browser profile.".into();
             return false;
         }
         let mut s = self.draft.clone();
@@ -630,11 +641,11 @@ impl App {
         match settings::save(&s) {
             Ok(()) => {
                 self.settings = s;
-                self.detail.clear();
+                self.settings_error.clear();
                 true
             }
             Err(e) => {
-                self.detail = format!("Could not save settings: {e}");
+                self.settings_error = format!("Could not save settings: {e}");
                 false
             }
         }
@@ -791,9 +802,9 @@ impl App {
             }
         }
         if self.worker.is_none() {
-            if let Some(id) = self.close_after.take() {
+            if self.close_after.take().is_some() {
                 self.pending_media = None;
-                return window::close(id);
+                return iced::exit();
             }
             if let Some(purpose) = self.pending_media.take() {
                 self.start(purpose);
@@ -801,9 +812,78 @@ impl App {
         }
         Task::none()
     }
+    fn close_settings(&mut self) -> Task<Message> {
+        self.page = Page::Main;
+        self.settings_error.clear();
+        let Some(id) = self.dialog.take() else {
+            return Task::none();
+        };
+        window::close(id).chain(window::gain_focus(self.main_id))
+    }
+    fn show_settings(&mut self, page: Page) -> Task<Message> {
+        if self.downloading() {
+            return Task::none();
+        }
+        self.settings_error.clear();
+        let open = if self.dialog.is_none() {
+            self.draft = self.settings.clone();
+            self.check_link = self
+                .links
+                .split([',', '\n', '\r'])
+                .map(str::trim)
+                .find(|s| !s.is_empty())
+                .unwrap_or_default()
+                .into();
+            let (id, task) = window::open(window::Settings {
+                size: Size::new(752., 720.),
+                min_size: Some(Size::new(670., 400.)),
+                position: window::Position::Centered,
+                decorations: false,
+                minimizable: false,
+                resizable: !cfg!(windows),
+                icon: Some(window_icon()),
+                exit_on_close_request: false,
+                #[cfg(windows)]
+                platform_specific: window::settings::PlatformSpecific {
+                    skip_taskbar: true,
+                    undecorated_shadow: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            self.dialog = Some(id);
+            task.map(Message::WindowOpened)
+        } else {
+            Task::none()
+        };
+        self.page = page;
+        if page == Page::Preferences && self.draft.sign_in == "Use my browser" {
+            self.refresh_profiles();
+        }
+        Task::batch([
+            open,
+            iced::widget::operation::snap_to(
+                "settings-body",
+                iced::widget::scrollable::RelativeOffset::START,
+            ),
+        ])
+    }
     fn update(&mut self, m: Message) -> Task<Message> {
         match m {
             Message::Tick => return self.tick(),
+            Message::Start
+            | Message::Paste
+            | Message::Browse
+            | Message::ToggleDetails
+            | Message::Links(_)
+            | Message::Folder(_)
+            | Message::Content(_)
+            | Message::Format(_)
+            | Message::Quality(_)
+                if self.dialog.is_some() =>
+            {
+                return window::gain_focus(self.dialog.expect("settings open"));
+            }
             #[cfg(not(target_os = "linux"))]
             Message::SystemTheme(mode) => self.system_dark = matches!(mode, theme::Mode::Dark),
             #[cfg(target_os = "linux")]
@@ -815,7 +895,31 @@ impl App {
                     self.system_dark = dark;
                 }
             }
-            Message::CloseRequested(id) => {
+            Message::WindowOpened(id) => {
+                #[cfg(windows)]
+                if Some(id) == self.dialog {
+                    return self.frame.attach_dialog(id).map(Message::Frame);
+                } else if id == self.main_id {
+                    return self
+                        .frame
+                        .update(windows_frame::Action::Opened(id))
+                        .map(Message::Frame);
+                }
+                #[cfg(not(windows))]
+                let _ = id;
+            }
+            Message::DragSettings => {
+                if let Some(id) = self.dialog {
+                    return window::drag(id);
+                }
+            }
+            Message::CloseRequested(id) if Some(id) == self.dialog => {
+                if !self.updating() {
+                    return self.close_settings();
+                }
+                self.page = Page::Dependencies;
+            }
+            Message::CloseRequested(id) if id == self.main_id => {
                 if self.busy() {
                     self.close_after = Some(id);
                     if self.updating() {
@@ -828,7 +932,7 @@ impl App {
                         }
                     }
                 } else {
-                    return window::close(id);
+                    return iced::exit();
                 }
             }
             Message::Links(_)
@@ -877,7 +981,11 @@ impl App {
             Message::Cancel => self.cancel(),
             #[cfg(windows)]
             Message::Frame(action) => return self.frame.update(action).map(Message::Frame),
-            Message::WindowResized(size) => {
+            Message::CloseRequested(_) => {}
+            Message::WindowResized(id, size) => {
+                if id != self.main_id {
+                    return Task::none();
+                }
                 self.window_size = size;
                 #[cfg(windows)]
                 if let Some(id) = self.frame.id {
@@ -886,31 +994,7 @@ impl App {
                 }
             }
             Message::ToggleDetails => self.details = !self.details,
-            Message::ShowSettings(page) => {
-                if self.downloading() {
-                    return Task::none();
-                }
-                if self.page == Page::Main {
-                    self.draft = self.settings.clone();
-                    self.check_link = self
-                        .links
-                        .split([',', '\n', '\r'])
-                        .map(str::trim)
-                        .find(|s| !s.is_empty())
-                        .unwrap_or_default()
-                        .into();
-                }
-                // Tabs share one draft. Opening Dependencies only reads the current scan.
-                self.page = page;
-                self.detail.clear();
-                if page == Page::Preferences && self.draft.sign_in == "Use my browser" {
-                    self.refresh_profiles();
-                }
-                return iced::widget::operation::snap_to(
-                    "settings-body",
-                    iced::widget::scrollable::RelativeOffset::START,
-                );
-            }
+            Message::ShowSettings(page) => return self.show_settings(page),
             Message::Theme(s) => self.draft.theme = s,
             Message::SignIn(s) => {
                 if self.draft.sign_in != s {
@@ -955,21 +1039,29 @@ impl App {
             Message::VideoCodec(s) => self.draft.video_codec = s,
             Message::AudioCodec(s) => self.draft.audio_codec = s,
             Message::Save => {
-                if self.save_draft() {
-                    self.page = Page::Main;
+                if !self.updating() && self.save_draft() {
+                    return self.close_settings();
                 }
             }
             Message::Back => {
-                self.page = Page::Main;
-                self.detail.clear();
+                if !self.updating() {
+                    return self.close_settings();
+                }
+                self.page = Page::Dependencies;
             }
             Message::CheckLink(value) => {
                 self.check_link = value;
-                self.detail.clear();
+                self.settings_error.clear();
             }
             Message::Diagnostic(purpose) => {
+                if purpose == Purpose::TestSignIn && !self.valid_sign_in_path() {
+                    self.settings_error = "Select a valid cookie file or browser profile.".into();
+                    return Task::none();
+                }
                 if self.diagnostic_problem(purpose).is_none() && self.save_draft() {
+                    let close = self.close_settings();
                     self.start(purpose);
+                    return close;
                 }
             }
             Message::Check => self.scan(),
@@ -983,7 +1075,7 @@ impl App {
             }
             Message::ReleasePage => {
                 if let Err(e) = open::that(RELEASES) {
-                    self.detail = format!("Could not open GitHub: {e}");
+                    self.settings_error = format!("Could not open GitHub: {e}");
                 }
             }
         }
@@ -1100,31 +1192,38 @@ fn main() -> iced::Result {
         }
     };
     let lock = Arc::new(lock);
-    iced::application(
+    iced::daemon(
         move || {
             let mut app = App::new(lock.clone(), settings.clone());
-            let task = app.initial_theme();
+            let (main_id, open) = window::open(window::Settings {
+                size: Size::new(840., 540.),
+                min_size: Some(Size::new(700., 480.)),
+                icon: Some(window_icon()),
+                decorations: !cfg!(windows),
+                #[cfg(windows)]
+                platform_specific: window::settings::PlatformSpecific {
+                    undecorated_shadow: false,
+                    ..Default::default()
+                },
+                exit_on_close_request: false,
+                ..Default::default()
+            });
+            app.main_id = main_id;
+            let task = Task::batch([open.map(Message::WindowOpened), app.initial_theme()]);
             (app, task)
         },
         App::update,
         App::view,
     )
-    .title(concat!("Linkdrop ", env!("CARGO_PKG_VERSION")))
-    .theme(App::theme)
-    .subscription(App::subscription)
-    .window(window::Settings {
-        size: Size::new(840., 540.),
-        min_size: Some(Size::new(700., 480.)),
-        icon: Some(window_icon()),
-        decorations: !cfg!(windows),
-        #[cfg(windows)]
-        platform_specific: window::settings::PlatformSpecific {
-            undecorated_shadow: true,
-            ..Default::default()
-        },
-        exit_on_close_request: false,
-        ..Default::default()
+    .title(|app: &App, id| {
+        if app.dialog == Some(id) {
+            String::from("Linkdrop — Settings")
+        } else {
+            format!("Linkdrop {}", env!("CARGO_PKG_VERSION"))
+        }
     })
+    .theme(|app: &App, _| app.theme())
+    .subscription(App::subscription)
     .run()
 }
 #[cfg(test)]

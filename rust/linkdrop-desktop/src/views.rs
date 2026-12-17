@@ -48,7 +48,7 @@ fn selector<'a>(
     pick_list(options(items), Some(selected.to_owned()), on_select)
         .width(Length::Fill)
         .text_size(14)
-        .padding([10, 10])
+        .padding([7, 10])
         .style(picker_style)
         .into()
 }
@@ -212,6 +212,51 @@ fn section_action<'a>(
     column![control, indicator].width(width).into()
 }
 
+fn settings_action<'a>(
+    label: &str,
+    message: Option<Message>,
+    primary: bool,
+    width: f32,
+) -> Element<'a, Message> {
+    let control = button(
+        text(label.to_owned())
+            .size(14)
+            .width(Length::Fill)
+            .align_x(Horizontal::Center),
+    )
+    .width(width)
+    .padding([7, 8])
+    .style(move |theme, status| button_style(theme, status, primary));
+    control.on_press_maybe(message).into()
+}
+
+fn scroll_style(theme: &Theme, status: scrollable::Status) -> scrollable::Style {
+    let mut style = scrollable::default(theme, status);
+    let dark = dark_theme(theme);
+    let rail = &mut style.vertical_rail;
+    rail.background = Some(rgb(if dark { 0x293537 } else { 0xe0e9e7 }).into());
+    rail.border.radius = 4.0.into();
+    rail.scroller.border.radius = 4.0.into();
+    rail.scroller.background = rgb(match status {
+        scrollable::Status::Dragged { .. } => {
+            if dark {
+                0x60d8c5
+            } else {
+                0x00645b
+            }
+        }
+        _ => {
+            if dark {
+                0x708587
+            } else {
+                0x798f91
+            }
+        }
+    })
+    .into();
+    style
+}
+
 fn fixed_action<'a>(
     label: &str,
     message: Option<Message>,
@@ -236,7 +281,7 @@ fn setting_row<'a>(
         ]
         .spacing(4)
         .width(Length::Fill),
-        container(control).width(280)
+        container(control).width(300).align_x(Horizontal::Right)
     ]
     .spacing(24)
     .align_y(iced::Alignment::Center)
@@ -275,6 +320,7 @@ fn log_panel(log: &VecDeque<String>, height: f32) -> Element<'_, Message> {
             .width(Length::Fill)
             .height((height / LOG_LINE_HEIGHT).floor() * LOG_LINE_HEIGHT)
             .spacing(8)
+            .style(scroll_style)
             .anchor_bottom(),
     )
     .width(Length::Fill)
@@ -296,45 +342,52 @@ fn log_panel(log: &VecDeque<String>, height: f32) -> Element<'_, Message> {
 }
 
 impl App {
-    pub(super) fn view(&self) -> Element<'_, Message> {
+    pub(super) fn view(&self, id: iced::window::Id) -> Element<'_, Message> {
+        if Some(id) == self.dialog {
+            return container(self.settings_page())
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .padding(iced::Padding {
+                    top: 10.,
+                    right: 6.,
+                    bottom: 20.,
+                    left: 32.,
+                })
+                .into();
+        }
         let cap = (880.0 + (self.window_size.width - 1920.0).max(0.0) * 0.2).min(1120.0);
-        let body: Element<'_, Message> = if self.page == Page::Main {
-            scrollable(
-                container(
-                    container(self.main_page())
-                        .padding([if self.compact_details() { 14 } else { 22 }, 26])
-                        .width(Length::Fill)
-                        .max_width(cap),
-                )
-                .center_x(Length::Fill),
-            )
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into()
-        } else {
+        let body = scrollable(
             container(
-                container(self.settings_page())
+                container(self.main_page())
+                    .padding([
+                        if self.compact_details() || self.integrated_title() {
+                            14
+                        } else {
+                            22
+                        },
+                        26,
+                    ])
                     .width(Length::Fill)
-                    .max_width(cap)
-                    .padding([16, 26]),
+                    .max_width(cap),
             )
-            .center_x(Length::Fill)
-            .height(Length::Fill)
-            .into()
-        };
+            .center_x(Length::Fill),
+        )
+        .style(scroll_style)
+        .width(Length::Fill)
+        .height(Length::Fill);
         #[cfg(windows)]
-        if let Some(id) = self.frame.id {
-            return column![self.title_bar(id), body]
+        if self.integrated_title() {
+            return column![self.title_bar(self.main_id), body]
                 .height(Length::Fill)
                 .into();
         }
-        body
+        body.into()
     }
 
     fn integrated_title(&self) -> bool {
         #[cfg(windows)]
         {
-            self.frame.id.is_some()
+            !self.frame.native_fallback
         }
         #[cfg(not(windows))]
         {
@@ -343,7 +396,7 @@ impl App {
     }
 
     fn compact_details(&self) -> bool {
-        self.page == Page::Main && self.details && self.window_size.height < 670.
+        self.details && self.window_size.height < 670.
     }
 
     fn brand_row(&self) -> Element<'_, Message> {
@@ -385,7 +438,7 @@ impl App {
         // A disabled selection occupies the same space as the live picker.
         let selection = |options, value: &String, change: fn(String) -> Message| {
             if busy {
-                text_input("", value).size(14).padding(10).into()
+                text_input("", value).size(14).padding(7).into()
             } else {
                 selector(options, value, change)
             }
@@ -413,7 +466,7 @@ impl App {
         let mut layout = column![
             (!self.integrated_title()).then(|| self.brand_row()),
             (!compact).then(|| text(
-                "Save video or audio from supported websites. Cookies are optional."
+                "Save video or audio from supported websites. YouTube sign-in is optional."
             )
             .size(13)
             .color(self.muted())),
@@ -458,6 +511,12 @@ impl App {
         let progress = progress_bar(0.0..=100.0, self.progress).girth(8);
         let status = row![
             text(&self.status).size(15).width(Length::Fill),
+            (self.available_updates().next().is_some() && !self.busy()).then(|| button(
+                text("Updates available").size(14)
+            )
+            .style(button::text)
+            .padding(0)
+            .on_press(Message::ShowSettings(Page::Dependencies))),
             (!self.ready() && !self.checking_required() && !self.updating()).then(|| button(
                 text("Manage dependencies…").size(14)
             )
@@ -500,8 +559,9 @@ impl App {
             row![
                 text_input(placeholder, &self.check_link)
                     .on_input(Message::CheckLink)
-                    .padding(8),
-                fixed_action(
+                    .size(14)
+                    .padding(7),
+                settings_action(
                     label,
                     problem.is_none().then_some(Message::Diagnostic(purpose)),
                     false,
@@ -519,54 +579,96 @@ impl App {
             section_action(label, Message::ShowSettings(page), self.page == page, width)
         };
         let tabs = row![
-            tab("Preferences", Page::Preferences, 125.),
-            tab("Dependencies", Page::Dependencies, 145.),
-            tab("About", Page::About, 85.),
-            space::horizontal(),
-            (self.page == Page::Dependencies && cfg!(any(windows, target_os = "macos"))).then(
-                || fixed_action(
+            tab("Preferences", Page::Preferences, 130.),
+            tab("Dependencies", Page::Dependencies, 148.),
+            tab("About", Page::About, 92.),
+            iced::widget::mouse_area(space::horizontal().height(40))
+                .on_press(Message::DragSettings),
+            button(
+                text("×")
+                    .size(23)
+                    .width(Length::Fill)
+                    .align_x(Horizontal::Center)
+            )
+            .width(42)
+            .padding(5)
+            .style(button::text)
+            .on_press_maybe((!self.updating()).then_some(Message::Back))
+        ]
+        .align_y(iced::Alignment::Center);
+        let checks = (self.page == Page::Dependencies).then(|| {
+            row![
+                text(&self.dependency_status).size(14).width(Length::Fill),
+                cfg!(any(windows, target_os = "macos")).then(|| settings_action(
                     "Update all",
                     (!self.busy() && self.available_updates().next().is_some())
                         .then_some(Message::UpdateAll),
                     false,
                     96.
+                )),
+                settings_action(
+                    if self.busy() {
+                        if self.updating() {
+                            "Updating…"
+                        } else {
+                            "Checking…"
+                        }
+                    } else {
+                        "Check again"
+                    },
+                    (!self.busy()).then_some(Message::Check),
+                    false,
+                    112.
                 )
-            ),
-            (self.page == Page::Dependencies).then(|| fixed_action(
-                if self.busy() {
-                    "Checking…"
-                } else {
-                    "Check again"
-                },
-                (!self.busy()).then_some(Message::Check),
-                false,
-                130.
-            ))
-        ]
-        .spacing(8)
-        .align_y(iced::Alignment::Center);
+            ]
+            .spacing(8)
+            .align_y(iced::Alignment::Center)
+            .padding(iced::Padding::default().right(26))
+        });
         let body = match self.page {
             Page::Dependencies => self.dependency_page(),
-            Page::About => self.about_page(),
+            Page::About => container(self.about_page())
+                .padding(iced::Padding::default().right(26))
+                .into(),
             _ => self.preferences(),
         };
         column![
-            (!self.integrated_title()).then(|| text("Settings").size(23)),
             tabs,
+            checks,
             scrollable(body)
                 .id("settings-body")
+                .direction(scrollable::Direction::Vertical(
+                    scrollable::Scrollbar::new().width(8).scroller_width(7)
+                ))
+                .style(scroll_style)
                 .height(Length::Fill)
                 .width(Length::Fill)
-                .spacing(10),
-            (!self.detail.is_empty()).then(|| text(&self.detail).color(self.muted()).size(13)),
-            row![
-                space::horizontal(),
-                fixed_action("Cancel", Some(Message::Back), false, 100.),
-                fixed_action("Save", Some(Message::Save), true, 130.)
+                .spacing(18),
+            (!self.settings_error.is_empty())
+                .then(|| text(&self.settings_error).color(self.muted()).size(13)),
+            column![
+                iced::widget::rule::horizontal(1),
+                row![
+                    space::horizontal(),
+                    settings_action(
+                        "Cancel",
+                        (!self.updating()).then_some(Message::Back),
+                        false,
+                        96.
+                    ),
+                    settings_action(
+                        "Save",
+                        (!self.updating()).then_some(Message::Save),
+                        true,
+                        96.
+                    )
+                ]
+                .spacing(8)
             ]
-            .spacing(10)
+            .spacing(16)
+            .padding(iced::Padding::default().right(26))
         ]
-        .spacing(12)
+        .spacing(14)
         .into()
     }
 
@@ -583,7 +685,7 @@ impl App {
                 image(self.logo.clone()).width(48).height(48),
                 column![
                     text("Linkdrop").size(22),
-                    text(format!("Version {VERSION} · {platform}"))
+                    text(format!("Rust / Iced · {VERSION} · {platform}"))
                         .size(14)
                         .color(self.muted())
                 ]
@@ -595,7 +697,12 @@ impl App {
             setting_row(
                 "Linkdrop updates",
                 "Check GitHub for newer versions.",
-                action("View GitHub releases…", Some(Message::ReleasePage), false),
+                settings_action(
+                    "View GitHub releases…",
+                    Some(Message::ReleasePage),
+                    false,
+                    174.
+                ),
                 self.muted()
             ),
             text("Licensed under GNU GPL version 3 or later.")
@@ -608,7 +715,7 @@ impl App {
 
     fn preferences(&self) -> Element<'_, Message> {
         let muted = self.muted();
-        let mut content = column![text("General").size(18)].spacing(10);
+        let mut content = column![text("General").size(18)].spacing(14);
         content = content.push(setting_row(
             "Appearance",
             "Choose the colour theme.",
@@ -621,7 +728,7 @@ impl App {
         content=content.push(text("Downloads start anonymously. Sign-in is only used for direct YouTube videos that need it.").size(14));
         content = content.push(setting_row(
             "Sign-in method",
-            "Optional and explicitly authorized.",
+            "Choose how to retry restricted videos.",
             selector(SIGNIN, &self.draft.sign_in, Message::SignIn),
             muted,
         ));
@@ -638,7 +745,7 @@ impl App {
                     .placeholder("No profile selected")
                     .width(Length::Fill)
                     .text_size(14)
-                    .padding([10, 10])
+                    .padding([7, 10])
                     .style(picker_style)
                     .into(),
                 muted,
@@ -673,12 +780,13 @@ impl App {
                         &self.draft.credential_path
                     )
                     .on_input(Message::Credential)
-                    .padding(8),
-                    fixed_action("Browse…", Some(Message::BrowseCredential), false, 105.)
+                    .size(14)
+                    .padding(7),
+                    settings_action("Browse…", Some(Message::BrowseCredential), false, 105.)
                 ]
                 .spacing(10),
             );
-            content = content.push(text("Saving allows Linkdrop to retry with this sign-in. Only use your own profile or cookie file.").size(13).color(muted));
+            content = content.push(text("Saving allows future sign-in retries and explicit tests. Use your own dedicated profile or cookie file. Choose No sign-in fallback to revoke access.").size(13).color(muted));
             content = content.push(self.diagnostic(Purpose::TestSignIn));
         }
         content = content
@@ -768,7 +876,7 @@ impl App {
                 && !self.busy()
                 && !dependencies::missing_install_indices(&self.rows, Install::Deno).is_empty()
             {
-                controls = controls.push(fixed_action(
+                controls = controls.push(settings_action(
                     "Install Deno",
                     Some(Message::InstallMissing(Install::Deno)),
                     false,
@@ -779,7 +887,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|p| linkdrop_core::package_updates::upgrade_args(p).is_some())
             {
-                controls = controls.push(fixed_action(
+                controls = controls.push(settings_action(
                     "Update",
                     (!self.busy() && t.update == linkdrop_core::package_updates::Update::Available)
                         .then_some(Message::UpgradeDependency(index)),
@@ -787,7 +895,7 @@ impl App {
                     90.,
                 ));
             }
-            controls = controls.push(fixed_action(
+            controls = controls.push(settings_action(
                 "GitHub ↗",
                 Some(Message::DependencyLink(url)),
                 false,
@@ -827,8 +935,11 @@ impl App {
         let install = install && !self.busy();
         let mut page = column![
             row![
-                text(&self.dependency_status).size(15).width(Length::Fill),
-                install.then(|| fixed_action(
+                text(instructions)
+                    .size(13)
+                    .color(self.muted())
+                    .width(Length::Fill),
+                install.then(|| settings_action(
                     "Install required",
                     Some(Message::InstallMissing(Install::Required)),
                     true,
@@ -836,7 +947,6 @@ impl App {
                 ))
             ]
             .align_y(iced::Alignment::Center),
-            text(instructions).size(13).color(self.muted()),
             progress_bar(0.0..=100.0, self.dependency_progress).girth(5),
             rows
         ]

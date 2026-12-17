@@ -151,7 +151,7 @@ with tempfile.TemporaryDirectory(prefix="linkdrop-linux-test-") as directory:
                          lambda: inspect_media(downloads), 90)
         print("Verified output: " + ", ".join(p.name for p in files), flush=True)
         capture(win, "02-download-complete")
-        click(win, 95, 372)
+        click(win, 95, 366)
         capture(win, "09-normal-details")
         click(win, 95, 285)
         # Maximize the actual window and inspect both disclosure states.
@@ -163,26 +163,31 @@ with tempfile.TemporaryDirectory(prefix="linkdrop-linux-test-") as directory:
         capture(win, "06-maximized-collapsed")
         cap = min(1120, 880 + max(0, wide - 1920) * 0.2)
         left = int((wide - min(wide, cap)) / 2)
-        click(win, left + 95, 372)
+        click(win, left + 95, 366)
         capture(win, "07-maximized-details")
-        click(win, left + 95, 372)
+        click(win, left + 95, 366)
         capture(win, "08-maximized-recollapsed")
         # Return to normal size before continuing the existing settings test.
         cmd("wmctrl", "-ir", hex(int(win)), "-b", "remove,maximized_vert,maximized_horz")
         wait_for("restored window", lambda: geometry(win)[0] == width)
-        click(win, width - 43, 45)
+        main = win
+        click(main, width - 43, 45)
+        win = wait_for("separate settings window", lambda: x("search", "--onlyvisible", "--pid", proc.pid, "--name", "Settings$").splitlines()[-1])
+        activate(win)
         capture(win, "03-settings")
         x("mousemove", "--window", win, 260, 340, "click", "--repeat", 8, "5")
         capture(win, "10-advanced")
-        click(win, 230, 77)
+        click(win, 230, 29)
         capture(win, "11-dependencies")
-        click(win, 360, 77)
+        click(win, 360, 29)
         capture(win, "12-about")
+        click(win, geometry(win)[0] - 25, 30)
+        win = main
         close(proc, win)
         proc = None
         win = None
         # Force the dark theme through the saved settings for a repeatable
-        # second capture; the dropdown interaction itself is not asserted here.
+        # second capture. Scroll over the appearance picker before saving.
         data = json.loads(settings.read_text())
         data["theme"] = "Dark"
         # Empty test files are sufficient for discovery. Never open a real browser profile.
@@ -202,14 +207,23 @@ with tempfile.TemporaryDirectory(prefix="linkdrop-linux-test-") as directory:
             raise RuntimeError("First-run setup marker was not preserved")
         capture(win, "04-dark-restart")
         width, _ = geometry(win)
-        click(win, width - 43, 45)
+        main = win
+        click(main, width - 43, 45)
+        win = wait_for("separate settings window", lambda: x("search", "--onlyvisible", "--pid", proc.pid, "--name", "Settings$").splitlines()[-1])
+        activate(win)
         capture(win, "05-dark-settings")
-        x("mousemove", "--window", win, 260, 340, "click", "--repeat", 3, "5")
+        x("mousemove", "--window", win, 560, 126, "click", "--repeat", 3, "5")
         capture(win, "13-dark-cookies")
-        click(win, 230, 77)
+        click(win, 230, 29)
         capture(win, "14-dark-dependencies")
-        click(win, 360, 77)
+        click(win, 360, 29)
         capture(win, "15-dark-about")
+        width, height = geometry(win)
+        click(win, width - 80, height - 34)
+        wait_for("settings closed after Save", lambda: not x("search", "--onlyvisible", "--pid", proc.pid, "--name", "Linkdrop").count("\n"))
+        if json.loads(settings.read_text())["theme"] != "Dark":
+            raise RuntimeError("Scrolling over Appearance changed the theme")
+        win = main
         close(proc, win)
         proc = None
         print("Linux GUI smoke checks completed.", flush=True)
