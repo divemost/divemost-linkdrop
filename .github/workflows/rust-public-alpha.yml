@@ -1,0 +1,140 @@
+name: Package Linkdrop 0.25.0-alpha.1
+on:
+  push:
+    branches: [release/rust-0.25.0-alpha.1]
+    paths: [.github/workflows/rust-public-alpha.yml]
+permissions:
+  contents: read
+env:
+  SOURCE: 88b2e84f36742640bbe7cd7bdec25e4576184940
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_PROFILE_RELEASE_STRIP: debuginfo
+  MACOSX_DEPLOYMENT_TARGET: '13.0'
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-15, arch: arm64, name: macOS-Apple-Silicon}
+          - {runner: macos-15-intel, arch: x86_64, name: macOS-Intel}
+          - {runner: ubuntu-24.04, arch: x86_64, name: Linux-x64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      ARCH: ${{ matrix.arch }}
+      BASE: Linkdrop-0.25.0-alpha.1-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - name: Verify source and target
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(uname -m)" = "$ARCH"
+          rustup toolchain install 1.100.1 --profile minimal
+      - name: Linux build and display dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libgtk-3-dev libdbus-1-dev libudev-dev xvfb xauth xdotool wmctrl openbox imagemagick dbus-x11 fonts-dejavu-core ffmpeg python3-venv
+      - name: Compile the locked Rust workspace
+        run: |
+          cargo +1.100.1 build --release --locked --manifest-path rust/Cargo.toml -p linkdrop-desktop
+          mkdir assets
+      - name: Package, extract and launch the signed Mac app
+        if: runner.os == 'macOS'
+        run: |
+          python3 rust/scripts/package_macos.py rust/target/release/Linkdrop mac --arch "$ARCH"
+          mv mac/*.zip "assets/$BASE.zip"
+          ditto -x -k "assets/$BASE.zip" checked
+          app="$PWD/checked/Linkdrop.app"
+          codesign --verify --strict --verbose=2 "$app"
+          test "$(lipo -archs "$app/Contents/MacOS/Linkdrop")" = "$ARCH"
+          test -s "$app/Contents/Resources/Linkdrop.icns"
+          otool -L "$app/Contents/MacOS/Linkdrop"
+          "$app/Contents/MacOS/Linkdrop" >app.log 2>&1 &
+          pid=$!
+          sleep 8
+          if ! kill -0 "$pid"; then cat app.log; echo "::error::Linkdrop exited during launch"; exit 1; fi
+          kill -TERM "$pid"
+          wait "$pid" || true
+      - name: Build Linux archive and Debian package
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$BASE"
+          install -m755 rust/target/release/Linkdrop "$BASE/"
+          cp rust/README.md LICENSE THIRD-PARTY-NOTICES.md Linkdrop.png "$BASE/"
+          tar czf "assets/$BASE.tar.gz" "$BASE"
+          mkdir -p pkg/DEBIAN pkg/usr/bin pkg/usr/share/{applications,doc/linkdrop,icons/hicolor/256x256/apps}
+          install -m755 "$BASE/Linkdrop" pkg/usr/bin/linkdrop
+          cp Linkdrop.png pkg/usr/share/icons/hicolor/256x256/apps/linkdrop.png
+          cp LICENSE pkg/usr/share/doc/linkdrop/copyright
+          cp rust/README.md THIRD-PARTY-NOTICES.md pkg/usr/share/doc/linkdrop/
+          cat >pkg/usr/share/applications/net.divemost.linkdrop.desktop <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=Linkdrop
+          Comment=Save video or audio from supported websites
+          Exec=linkdrop
+          Icon=linkdrop
+          Terminal=false
+          Categories=AudioVideo;Network;
+          DESKTOP
+          glibc=$(objdump -T pkg/usr/bin/linkdrop | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1 | cut -d_ -f2)
+          echo "::notice::Highest required glibc version $glibc"
+          ldd pkg/usr/bin/linkdrop
+          cat >pkg/DEBIAN/control <<DEB
+          Package: linkdrop
+          Version: 0.25.0~alpha.1
+          Architecture: amd64
+          Maintainer: Divemost <noreply@github.com>
+          Depends: libc6 (>= $glibc), libgcc-s1, libxkbcommon0, libx11-6, libxcursor1, libxi6, libxrandr2, libwayland-client0, libfontconfig1, libxcb1, libdbus-1-3
+          Recommends: xdg-desktop-portal, xdg-utils
+          Suggests: yt-dlp, ffmpeg
+          Description: Desktop video and audio downloader
+           Graphical frontend for separately installed yt-dlp and FFmpeg.
+          DEB
+          dpkg-deb --root-owner-group --build pkg "assets/$BASE.deb"
+          dpkg-deb -x "assets/$BASE.deb" unpacked
+          mkdir checked
+          tar xzf "assets/$BASE.tar.gz" -C checked
+          cmp "checked/$BASE/Linkdrop" unpacked/usr/bin/linkdrop
+      - name: Test Linux packages with a real desktop and two loopback downloads
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install 'yt-dlp==2026.12.6'
+          npm install --prefix "$RUNNER_TEMP/tools" 'deno@2.9.9'
+          export PATH="$RUNNER_TEMP/venv/bin:$RUNNER_TEMP/tools/node_modules/.bin:$PATH"
+          mkdir evidence
+          xvfb-run -a -s '-screen 0 1920x1080x24 -dpi 96' dbus-run-session -- bash -ec '
+            openbox >evidence/wm.log 2>&1 &
+            sleep 2
+            python3 -u rust/tests/linux_gui_smoke.py "checked/$BASE/Linkdrop" evidence
+          ' || { echo "::error::$(tail -c 1000 evidence/first-launch.log 2>/dev/null | tr '\n' ' ')"; exit 1; }
+      - name: Record verified packages
+        run: |
+          cd assets
+          shasum -a 256 ./* | while read -r hash file; do echo "::notice::$hash  $file"; done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ matrix.name }}
+          path: assets/*
+          compression-level: 0
+          if-no-files-found: error
+  stage:
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Attach tested packages to the existing draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/486489439" | jq -e --arg sha "$SOURCE" '.draft and .target_commitish==$sha and .tag_name=="v0.25.0-alpha.1"'
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" -D packages
+          gh release upload v0.25.0-alpha.1 --repo "$GITHUB_REPOSITORY" packages/*/Linkdrop-0.25.0-alpha.1-*
