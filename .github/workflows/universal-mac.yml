@@ -10,7 +10,7 @@ env:
   ZIP: Linkdrop-0.25.0-alpha.1-macOS-Universal.zip
 jobs:
   universal:
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 12
     steps:
       - name: Fetch and authenticate the two native packages
@@ -52,7 +52,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-26, macos-15-intel]
+        runner: [macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
