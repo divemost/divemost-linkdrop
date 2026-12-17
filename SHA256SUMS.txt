@@ -1,0 +1,4 @@
+b1e3f994239c1db131e4e1e7252c19a4fe5b07e5650aba2e280002e77d989582  Linkdrop-0.25.0-alpha.1-Rust-Windows-x64-Setup.exe
+1c426116cb25f526e3838caf8c7308d44449a69299348a18afc65eb18fa6ce8f  Linkdrop.exe
+f92b5090068c752d9329c5f658c0511e93ddc770bf465f83bfddd0c98a1c8fc8  Linkdrop-Linux-screenshots.zip
+d3380d037d58a3ffef668b4f0b6f44c2337ef9f9356dc74160f6c95504df8646  Linkdrop-source-63f183d.zip

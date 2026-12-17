@@ -1,0 +1,32 @@
+$ErrorActionPreference = 'Stop'
+Set-Location $PSScriptRoot
+$log = Join-Path $PSScriptRoot 'result.txt'
+try {
+    "Starting as $([Security.Principal.WindowsIdentity]::GetCurrent().Name)" | Set-Content $log
+    $env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
+    $env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
+    $env:USERPROFILE = [Environment]::GetFolderPath('UserProfile')
+    $env:TEMP = "$env:LOCALAPPDATA\Temp"
+    $env:TMP = $env:TEMP
+    $null = New-Item -ItemType Directory -Force $env:TEMP
+    'Testing portable' | Add-Content $log
+    ./Start-WindowsPreview.ps1 -Path ./Linkdrop.exe
+    'Testing setup' | Add-Content $log
+    $installer = Start-Process -FilePath (Get-Item ./*Setup.exe).FullName -ArgumentList '/S' -Wait -PassThru
+    if ($installer.ExitCode -ne 0) { throw "Setup failed $($installer.ExitCode)" }
+    $exe = "$env:LOCALAPPDATA\Programs\Linkdrop Rust\Linkdrop.exe"
+    if ((Get-FileHash $exe).Hash -ne (Get-FileHash Linkdrop.exe).Hash) { throw 'Unexpected installed file' }
+    $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Linkdrop Rust.lnk'
+    if (!(Test-Path $shortcut)) { throw "No Start menu shortcut at $shortcut" }
+    if ((New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ne $exe) { throw 'Wrong shortcut target' }
+    if (Test-Path (Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Linkdrop Rust.lnk')) { throw 'Unrequested desktop link' }
+    'Testing installed Linkdrop' | Add-Content $log
+    ./Start-WindowsPreview.ps1 -Path $exe
+    $uninstall = Start-Process -FilePath "$env:LOCALAPPDATA\Programs\Linkdrop Rust\Uninstall Linkdrop.exe" -ArgumentList '/S' -Wait -PassThru
+    if ($uninstall.ExitCode -ne 0 -or (Test-Path $exe) -or (Test-Path $shortcut)) { throw 'Uninstall failed' }
+    'PASS' | Add-Content $log
+} catch {
+    $_.Exception.Message | Add-Content $log
+    $_.ScriptStackTrace | Add-Content $log
+    exit 1
+}

@@ -1,0 +1,4 @@
+Linkdrop 0.25.0-alpha.1 Rust / Iced for Windows x64
+Source: https://github.com/divemost/divemost-linkdrop/commit/63f183d86af0ebda4a39b04149d6c86d44727bae
+Unsigned test build for standard user accounts. Both downloads run the same Rust app. Close the other Rust copy before opening.
+Build target x86_64-pc-windows-gnu, Rust 1.100.1, release profile with CARGO_PROFILE_RELEASE_OPT_LEVEL=1, NSIS 3.
