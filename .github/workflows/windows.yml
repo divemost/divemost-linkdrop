@@ -32,6 +32,9 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $csc /nologo /codepage:65001 /target:winexe /optimize+ /out:Linkdrop.exe /win32icon:Linkdrop.ico /resource:Linkdrop.png,Linkdrop.logo.png @refs @src
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify the application opens and closes on Windows
+        shell: pwsh
+        run: ./tests/Start-WindowsPreview.ps1 -Path ./Linkdrop.exe
       - name: Prepare preview package
         shell: pwsh
         run: |
