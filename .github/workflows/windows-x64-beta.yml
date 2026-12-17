@@ -1,0 +1,80 @@
+name: Verify the x64 Windows Beta 1 packages
+on:
+  push:
+    branches: [release/rust-0.25.0-beta.1]
+    paths: [.github/workflows/windows-x64-beta.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  windows-launch:
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify the original release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Copy-Item -Recurse distribution/x64 arm
+          Copy-Item distribution/test/*.ps1 arm/
+          if ((Get-FileHash arm/*Portable.exe).Hash -ne '2b2f3211d203fc21d994f747d5dbb5e7a58794caa5d66b0530aed33f7126d80c') { throw 'Unexpected portable' }
+          if ((Get-FileHash arm/*Setup.exe).Hash -ne 'ba41acf1f3ea04cc16f55cf934f52d89e984ab5d06499538300dca8ce84fee2a') { throw 'Unexpected setup' }
+          Rename-Item (Get-Item arm/*Portable.exe).FullName Linkdrop.exe
+      - name: Test first-launch icons, Settings, maximize, shortcuts and uninstall as a standard user
+        shell: pwsh
+        run: |
+          Set-Location arm
+          # A first-login web experience can cover the entire disposable Windows 11
+          # test VM, even with Linkdrop on top. Minimize it for this test only.
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class DesktopTest {
+              [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hwnd,System.Text.StringBuilder cls,int size);
+              [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
+              [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int command);
+              [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(long p);
+          }
+          '@
+          $covered = @()
+          for ($layer = 0; $layer -lt 4; $layer++) {
+            $h = [DesktopTest]::WindowFromPoint(([long]112 -shl 32) -bor 771)
+            if (!$h -or $h -in $covered) { continue }
+            [uint32]$owner = 0
+            $null = [DesktopTest]::GetWindowThreadProcessId($h,[ref]$owner)
+            $app = Get-Process -Id $owner -ErrorAction SilentlyContinue
+            $class = [Text.StringBuilder]::new(128)
+            $null = [DesktopTest]::GetClassName($h,$class,128)
+            if ($app.ProcessName -eq 'WWAHost' -or ($app.ProcessName -eq 'explorer' -and $class.ToString() -eq 'UserOOBEWindowClass')) {
+              $covered += $h
+              $null = [DesktopTest]::ShowWindowAsync($h,6)
+              Write-Host "::notice::Minimized Windows welcome window $class for the UI test"
+              Start-Sleep -Milliseconds 800
+            }
+          }
+          $user = 'LinkdropTest'
+          $pw = ConvertTo-SecureString ((New-Guid).Guid+'aA7!') -AsPlainText -Force
+          $work = Join-Path $env:PUBLIC 'LinkdropTest'
+          New-Item -ItemType Directory $work | Out-Null
+          Copy-Item *.exe,*.ps1 -Destination $work
+          New-LocalUser -Name $user -Password $pw | Out-Null
+          try {
+            Add-LocalGroupMember -Group Users -Member $user
+            icacls $work /grant "$($user):(OI)(CI)M" /T
+            $cred = [pscredential]::new("$env:COMPUTERNAME\$user", $pw)
+            $proc = Start-Process -FilePath (Get-Command pwsh).Source -Credential $cred -LoadUserProfile -WorkingDirectory $work -ArgumentList "-NoProfile -File $work\Verify.ps1" -PassThru
+            if (!$proc.WaitForExit(160000)) { throw 'Timed out' }
+            $log = Get-Content "$work\result.txt"
+            foreach ($entry in $log) { if ($entry -match "^First responsive window after [0-9]+ ms$") { Write-Host "::notice::$entry" } }
+            $log
+            if ($proc.ExitCode -ne 0 -or $log[-1] -ne 'PASS') { throw "Runner $($proc.ExitCode) $log" }
+          } catch {
+            Write-Host "::error::$($_.Exception.Message)"
+            throw
+          } finally {
+            foreach ($h in $covered) { $null = [DesktopTest]::ShowWindowAsync($h,9) }
+            Remove-LocalUser -Name $user
+          }
