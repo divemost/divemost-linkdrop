@@ -12,6 +12,12 @@ public static class LinkdropWindowTest {
     public struct Rect { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int command);
     [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hwnd);
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Point { public int X, Y; }
+    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
+    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
+    [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
+    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out Rect rect, int size);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
 }
 '@
@@ -21,15 +27,31 @@ function Test-WindowState([IntPtr] $Window, [bool] $Maximized) {
     $command = if ($Maximized) { 3 } else { 9 } # SW_MAXIMIZE / SW_RESTORE
     $null = [LinkdropWindowTest]::ShowWindowAsync($Window, $command)
     $rect = [LinkdropWindowTest+Rect]::new()
+    $origin = [LinkdropWindowTest+Point]::new()
+    $client = [LinkdropWindowTest+Rect]::new()
+    $frame = [LinkdropWindowTest+Rect]::new()
     for ($i = 0; $i -lt 50; $i++) {
         Start-Sleep -Milliseconds 100
         if ([LinkdropWindowTest]::IsZoomed($Window) -ne $Maximized) { continue }
         if (![LinkdropWindowTest]::GetWindowRect($Window, [ref]$rect)) { continue }
-        if (!$Maximized) { return }
-        if ($rect.Left -eq $work.Left -and $rect.Top -eq $work.Top -and
-            $rect.Right -eq $work.Right -and $rect.Bottom -eq $work.Bottom) { return }
+        # GetWindowRect includes invisible resize handles. Measure what is painted.
+        $origin.X = $origin.Y = 0
+        if (![LinkdropWindowTest]::GetClientRect($Window,[ref]$client)) { continue }
+        if (![LinkdropWindowTest]::ClientToScreen($Window,[ref]$origin)) { continue }
+        $hr = [LinkdropWindowTest]::DwmGetWindowAttribute($Window,9,[ref]$frame,16)
+        $coords = (($origin.Y + 20) -shl 16) -bor (($origin.X + 100) -band 65535)
+        $hit = [LinkdropWindowTest]::SendMessage($Window,0x84,0,$coords).ToInt32()
+        if ($hit -ne 2) { continue } # HTCAPTION on the integrated title row
+        if (!$Maximized) {
+            if ($client.Right -lt $work.Width -and $client.Bottom -lt $work.Height) { return }
+            continue
+        }
+        if ($origin.X -eq $work.Left -and $origin.Y -eq $work.Top -and
+            $client.Right -eq $work.Width -and $client.Bottom -eq $work.Height -and
+            ($hr -ne 0 -or ($frame.Left -eq $work.Left -and $frame.Top -eq $work.Top -and
+            $frame.Right -eq $work.Right -and $frame.Bottom -eq $work.Bottom))) { return }
     }
-    throw "Maximized=$Maximized, work area $work, window edges $($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)"
+    throw "Maximized=$Maximized work $work outer $($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom) client $($origin.X),$($origin.Y) size $($client.Right),$($client.Bottom) DWM $hr $($frame.Left),$($frame.Top),$($frame.Right),$($frame.Bottom) hit $hit"
 }
 $start = Get-Date
 $process = Start-Process -FilePath (Resolve-Path $Path).Path -PassThru
