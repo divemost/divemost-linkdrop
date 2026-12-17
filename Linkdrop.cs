@@ -130,7 +130,7 @@ sealed class MainWindow : LinkdropWindow {
     Process running; bool cancelled, closeAfterOperation, cancellationPending; int? deferredExit;
     readonly Timer outputTimer=new Timer{Interval=80};
     OperationOutput operationOutput; StringBuilder displayBatch; readonly ToolWindow dependencies;
-    string notifiedUpdateKey; bool dialogOpen;
+    string notifiedUpdateKey; bool dialogOpen,downloadRequested;
     readonly Timer notificationTimer=new Timer{Interval=750};
     string selectedClient = "default", cookieFile = null;
     bool autoFallback = true, diagnostics = false, inspecting;
@@ -334,9 +334,9 @@ sealed class MainWindow : LinkdropWindow {
         notificationTimer.Tick+=(s,e)=>NotifyDependencyUpdates();notificationTimer.Start();
         outputTimer.Tick+=(s,e)=>DrainOutput(256);
         Activated+=(s,e)=>{if(UiTheme.Refresh()){UiTheme.Apply(this);UpdateStateColor();}};
-        UiTheme.Apply(this);UpdateStateColor(); Shown+=(s,e)=>{RefreshDetailLayout();SetDetails(false);};
+        UiTheme.Apply(this);UpdateStateColor(); Load+=(s,e)=>{RefreshDetailLayout();SetDetails(false);};
         LocationChanged+=(s,e)=>CenterMainContent();
-        FormClosing+=(s,e)=>{if(running==null){CleanupCookie();return;}e.Cancel=true;if(closeAfterOperation)return;
+        FormClosing+=(s,e)=>{if(running==null){downloadRequested=false;CleanupCookie();return;}e.Cancel=true;if(closeAfterOperation)return;
             if(MessageBox.Show(this,"An operation is running. Cancel it and close?","Linkdrop",MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
             closeAfterOperation=true;CancelDownload();};
     }
@@ -413,17 +413,33 @@ sealed class MainWindow : LinkdropWindow {
     internal static string FindTool(string name){var dirs=new List<string>(); dirs.Add(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"tools")); string local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);dirs.Add(Path.Combine(local,@"Microsoft\WinGet\Links")); foreach(string scope in new string[]{Environment.GetEnvironmentVariable("PATH"),Environment.GetEnvironmentVariable("PATH",EnvironmentVariableTarget.User),Environment.GetEnvironmentVariable("PATH",EnvironmentVariableTarget.Machine)}) if(!String.IsNullOrEmpty(scope))dirs.AddRange(scope.Split(';'));foreach(string raw in dirs){try{string d=Environment.ExpandEnvironmentVariables(raw.Trim().Trim('"'));if(!Path.IsPathRooted(d))continue;string f=Path.Combine(d,name);if(File.Exists(f))return Path.GetFullPath(f);}catch{}}return null;}
     void PostCheck(Action action){try{if(!IsDisposed&&!Disposing)BeginInvoke(action);}catch(InvalidOperationException){}}
     bool CanDownload {get{return !dependencies.LocalPending&&!dependencies.Changing&&dependencies.Downloader!=null&&dependencies.FFmpeg!=null;}}
+    bool CanRequestDownload {get{return CanDownload||(dependencies.LocalPending&&!dependencies.Changing);}}
+    string toolStatus;
+    void ShowToolStatus(string message){
+        toolStatus=message;
+        state.Text=message;
+        detail.Text="";
+    }
     void RefreshTools(){
         if(running!=null||batch!=null)return;
-        start.Enabled=CanDownload;
+        if(downloadRequested){
+            if(dependencies.LocalPending)return;
+            // Consume the click once. Optional tool and catalog checks also notify us.
+            downloadRequested=false;
+            Busy(false);
+            if(CanDownload){StartOperation(false);return;}
+        }
+        start.Enabled=CanRequestDownload;
+        // Keep dependency updates on the existing status line. The separate
+        // detail row changes the window height and is reserved for operations.
         if(dependencies.LocalPending){
-            state.Text="Checking required tools…";detail.Text="You can paste links and choose settings in the meantime.";
+            if(state.Text!="Invalid video links")ShowToolStatus("Checking required tools…");
         }else if(!start.Enabled){
-            state.Text=dependencies.Changing?"Updating tools…":"Required tools need attention";
             string missing=dependencies.Downloader!=null?"FFmpeg and FFprobe":dependencies.FFmpeg!=null?"yt-dlp":"yt-dlp, FFmpeg and FFprobe";
-            detail.Text=dependencies.Changing?"":("Check "+missing+" in Settings > Dependencies.");
-        }else if(state.Text=="Required tools need attention"||state.Text=="Checking required tools…"||state.Text=="Updating tools…"){
-            state.Text="Ready to download";detail.Text="";
+            ShowToolStatus(dependencies.Changing?"Updating tools…":"Missing or unusable "+missing+". See Settings > Dependencies.");
+        }else if(state.Text==toolStatus){
+            // A later catalog notification must not replace a validation error or download result.
+            toolStatus=null;state.Text="Ready to download";
         }
     }
     void NotifyDependencyUpdates(){
@@ -766,7 +782,7 @@ sealed class MainWindow : LinkdropWindow {
         a.Add("--");a.Add(link);return a;
     }
     string CodecSuffix(){return (mode.SelectedIndex!=2&&videoCodec!=0?"-"+new[]{"","h264","vp9","av1"}[videoCodec]:"")+(mode.SelectedIndex!=1&&audioCodec!=0?"-source-"+new[]{"","aac","opus"}[audioCodec]:"");}
-    void Busy(bool busy){foreach(Control c in new Control[]{url,folder,mode,format,quality,browse,paste,settingsButton})c.Enabled=!busy;cancel.Enabled=busy;start.Enabled=!busy&&CanDownload;}
+    void Busy(bool busy){foreach(Control c in new Control[]{url,folder,mode,format,quality,browse,paste,settingsButton})c.Enabled=!busy;cancel.Enabled=busy;start.Enabled=!busy&&CanRequestDownload;}
     void CleanupCookie(){if(cookieCopy!=null){try{PrivateCookieStorage.Delete(cookieCopy);cookieCopy=null;}catch(Exception){Append("Could not remove the temporary cookie copy. Check the Linkdrop application data folder.");}}}
     internal static string CheckLink(string input){
         string[] links;string error;
@@ -775,8 +791,17 @@ sealed class MainWindow : LinkdropWindow {
     static string FirstVideoLink(string input){string[] links;string error;return DownloadBatch.TryParse(input,VideoLink,out links,out error)?links[0]:null;}
     string ItemState(string text){return batch!=null&&batch.Total>1?"Video "+batch.Number+" of "+batch.Total+" — "+text:text;}
     void StartOperation(bool list,bool testAuth=false,string checkUrl=null){
-        if(running!=null||dependencies.DownloaderPending||dependencies.Changing||dependencies.Downloader==null||(!list&&!CanDownload))return;
+        if(running!=null||downloadRequested||dependencies.Changing)return;
+        if(list&&(dependencies.DownloaderPending||dependencies.Downloader==null))return;
+        if(!list&&!CanRequestDownload)return;
         string[] links;string parseError;if(!DownloadBatch.TryParse(list?checkUrl:url.Text,VideoLink,out links,out parseError)){state.Text="Invalid video links";detail.Text=parseError;url.Focus();return;}
+        if(!list&&dependencies.LocalPending){
+            // Freeze the validated input and settings until the user cancels
+            // or all required tools pass. Never start a process on an unverified path.
+            downloadRequested=true;Busy(true);
+            state.Text="Waiting for required tools before downloading…";detail.Text="";
+            return;
+        }
         if(testAuth&&(!Authenticated||!IsYouTubeVideo(links[0]))){state.Text="YouTube link required";detail.Text="Sign-in tests are limited to direct YouTube videos.";return;}
         try{
             string dest=folder.Text.Trim();if(!list){if(!Path.IsPathRooted(dest))throw new IOException("Select an absolute download folder.");dest=Path.GetFullPath(dest);Directory.CreateDirectory(dest);}
@@ -877,6 +902,10 @@ sealed class MainWindow : LinkdropWindow {
         else{state.Text=code==-1?"Operation completion unverified":"Operation failed (exit code "+code+")";detail.Text=code==-1?"Check the output folder and Download details before retrying.":browserError?"Browser cookies inaccessible. Check your Firefox or LibreWolf profile, or import a cookie file.":activeAuth&&authRejected?"Authentication rejected. Verify account access in your browser or export fresh cookies.":authRejected?"YouTube requires sign-in or verification. Open Settings > Preferences > Cookies and sign-in.":outcome.FormatFailure?"Selected quality or source codec is unavailable. Try Automatic codecs or MKV.":"See Download details for the reason.";SetDetails(true);}
     }
     void CancelDownload(){
+        if(downloadRequested){
+            downloadRequested=false;Busy(false);RefreshTools();
+            return;
+        }
         var p=running;if(p==null||cancellationPending)return;
         cancelled=true;cancellationPending=true;cancel.Enabled=false;state.Text="Cancelling…";
         System.Threading.ThreadPool.QueueUserWorkItem(delegate{

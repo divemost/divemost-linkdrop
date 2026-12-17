@@ -32,6 +32,27 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $csc /nologo /codepage:65001 /target:winexe /optimize+ /out:Linkdrop.exe /win32icon:Linkdrop.ico /resource:Linkdrop.png,Linkdrop.logo.png @refs @src
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:UI_TEST_DIR = Join-Path $env:RUNNER_TEMP "startup-$env:GITHUB_RUN_ID"
+          $tools = Join-Path $env:UI_TEST_DIR 'tools'
+          $test = Join-Path $env:UI_TEST_DIR 'StartupTest.exe'
+          New-Item -ItemType Directory -Path $tools,'bin/screenshots' -Force | Out-Null
+          & $csc /nologo /codepage:65001 /target:exe /main:StartupTest "/out:$test" /win32icon:Linkdrop.ico /resource:Linkdrop.png,Linkdrop.logo.png @refs @src tests/StartupTest.cs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($tool in 'yt-dlp','ffmpeg','ffprobe','node','deno','winget') {
+            Copy-Item $test (Join-Path $tools "$tool.exe")
+          }
+          foreach ($case in 'startup','cancel','missing','queue') {
+            $env:SCENARIO = $case
+            Write-Host "Testing startup ($case)"
+            & $test
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Save startup screenshots
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: windows-startup-screenshots
+          path: bin/screenshots/*.png
       - name: Verify the application opens and closes on Windows
         shell: pwsh
         run: ./tests/Start-WindowsPreview.ps1 -Path ./Linkdrop.exe
