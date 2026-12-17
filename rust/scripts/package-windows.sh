@@ -8,7 +8,7 @@ out=$(realpath "$2")
 cd "$(dirname "$0")/.."
 version=$(awk -F '"' '/^version = /{print $2; exit}' linkdrop-desktop/Cargo.toml)
 [[ $version =~ ^([0-9]+\.[0-9]+\.[0-9]+)(-[a-z]+\.([0-9]+))?$ ]]
-numeric="${BASH_REMATCH[1]}.${BASH_REMATCH[3]:-0}"
+numeric="${BASH_REMATCH[1]}.$(<BUILD_NUMBER)"
 file -b "$binary" | grep -q 'PE32+ executable.*(GUI).*x86-64' || {
     echo 'Expected a Windows x64 GUI executable.' >&2
     exit 1

@@ -28,7 +28,7 @@ RequestExecutionLevel user
 
 Name "${APP_NAME} ${VERSION}"
 OutFile "${OUTFILE}"
-BrandingText "${APP_NAME} ${VERSION} — Windows preview"
+BrandingText "${APP_NAME} ${VERSION} — Windows"
 InstallDir "$LOCALAPPDATA\Programs\Linkdrop Rust"
 InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
 
@@ -49,7 +49,7 @@ VIAddVersionKey "LegalCopyright" "GPL-3.0-or-later"
 !define MUI_ABORTWARNING
 !define MUI_COMPONENTSPAGE_NODESC
 
-!define MUI_WELCOMEPAGE_TEXT "This installs ${APP_NAME} ${VERSION} for your Windows account only. No administrator rights are needed.$\r$\n$\r$\nDownloads need yt-dlp, FFmpeg and FFprobe. Linkdrop checks for them at startup. Deno or Node.js is optional.$\r$\n$\r$\nThis preview is not code-signed, so Windows SmartScreen may warn before it runs.$\r$\n$\r$\n$_CLICK"
+!define MUI_WELCOMEPAGE_TEXT "This installs ${APP_NAME} ${VERSION} for your Windows account only. No administrator rights are needed.$\r$\n$\r$\nDownloads need yt-dlp, FFmpeg and FFprobe. Linkdrop checks for them at startup. Deno or Node.js is optional.$\r$\n$\r$\nThis beta is unsigned, so Windows SmartScreen may warn before it runs.$\r$\n$\r$\n$_CLICK"
 !insertmacro MUI_PAGE_WELCOME
 ; GPL is a licence grant, not an agreement the user must accept.
 !define MUI_LICENSEPAGE_TEXT_TOP "${APP_NAME} is free software under the GNU General Public License v3 or later."

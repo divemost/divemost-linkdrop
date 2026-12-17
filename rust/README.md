@@ -1,6 +1,9 @@
-# Linkdrop Rust — 0.25.0-alpha.1
+# Linkdrop Rust — 0.25.0-beta.1
 
-Experimental Rust/Iced port. Windows x64 is the public alpha target; Linux x64 and macOS arm64/x86_64 are development builds. The WinForms preview is the UI reference. Rust uses separate settings.
+Beta 1 uses Rust and Iced. Windows and Linux have separate 64-bit x64 and ARM64
+downloads. One Universal app supports Intel and Apple Silicon Macs on macOS 13+.
+Linux builds require a graphical desktop and glibc 2.39 or newer. This beta
+reuses the Rust alpha settings. Earlier WinForms settings remain separate.
 
 ## Dependencies
 
@@ -52,7 +55,7 @@ cargo build --locked --release -p linkdrop-desktop
 
 Run `rust/target/release/Linkdrop.exe` on Windows or `Linkdrop` on Linux/macOS, or the CI-produced macOS .app.
 
-## Windows preview
+## Windows beta
 
 The unsigned per-user setup installs the same Rust executable as the portable
 download in `%LOCALAPPDATA%\Programs\Linkdrop Rust`. The Start menu shortcut
@@ -86,4 +89,4 @@ HTTP(S) URL validation and sequential batches, typed video/audio options, yt-dlp
 - No automatic application replacement or signed update verification yet; the app opens GitHub releases.
 - Process supervision now uses a Windows Job Object for contained processes, Unix process groups, and a separate non-interrupting package transaction runner. Validate cancellation, inherited pipes and credential cleanup before distribution; process containment is not a sandbox.
 - Firefox/LibreWolf profiles are detected automatically; manual browsing is also available in Cookies & sign-in. Only YouTube cookies from the default, unpartitioned browser context are read via read-only SQLite access. Container-specific/partitioned cookies are excluded; if the profile is incompatible, use an explicitly exported YouTube cookie file. No cookie data is persisted in settings. Private temporary sessions are recovered after abnormal closure.
-- No code signing or resolved Rust dependency license audit yet. macOS development artifacts use ad-hoc signing; Developer ID signing/notarization and minimum OS compatibility remain outstanding.
+- Windows builds are unsigned. The Mac app is ad hoc signed and has no Apple notarization. See the release assets for checksums and third-party notices.
