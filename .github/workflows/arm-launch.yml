@@ -1,0 +1,57 @@
+name: Exercise packaged Windows ARM64 app on Windows 11
+on:
+  push:
+    branches: [release/rust-0.25.0-alpha.1]
+    paths: [.github/workflows/arm-launch.yml, distribution/arm-test/**]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  windows-launch:
+    runs-on: windows-11-arm
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 1c18dc573708026fb145ed106897c61e1f0fab45
+          persist-credentials: false
+          path: approved
+      - name: Recover the tested launch harness and ARM64 packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 50076010135 -R $env:GITHUB_REPOSITORY -n Windows-ARM64 -D arm
+          Copy-Item approved/Verify.ps1 arm/
+          Copy-Item distribution/arm-test/Start-WindowsPreview.ps1 arm/
+          if ((Get-FileHash arm/*Portable.exe).Hash -ne 'a9a65bc481494c05713626aefe4d7e783bd5e44614a4770884edb7abca524be6') { throw 'Unexpected portable' }
+          if ((Get-FileHash arm/*Setup.exe).Hash -ne '23568fc5ad3c95796946077ee311a586bb1eb4430472e520939135eb87f763d6') { throw 'Unexpected setup' }
+          Rename-Item (Get-Item arm/*Portable.exe).FullName Linkdrop.exe
+      - name: Test first-launch icons, Settings, maximize, shortcuts and uninstall as a standard user
+        shell: pwsh
+        run: |
+          Set-Location arm
+          $user = 'LinkdropTest'
+          $pw = ConvertTo-SecureString ((New-Guid).Guid+'aA7!') -AsPlainText -Force
+          $work = Join-Path $env:PUBLIC 'LinkdropTest'
+          New-Item -ItemType Directory $work | Out-Null
+          Copy-Item *.exe,*.ps1 -Destination $work
+          New-LocalUser -Name $user -Password $pw | Out-Null
+          try {
+            Add-LocalGroupMember -Group Users -Member $user
+            icacls $work /grant "$($user):(OI)(CI)M" /T
+            $cred = [pscredential]::new("$env:COMPUTERNAME\$user", $pw)
+            $proc = Start-Process -FilePath (Get-Command pwsh).Source -Credential $cred -LoadUserProfile -WorkingDirectory $work -ArgumentList "-NoProfile -File $work\Verify.ps1" -PassThru
+            if (!$proc.WaitForExit(160000)) { throw 'Timed out' }
+            $log = Get-Content "$work\result.txt"
+            foreach ($entry in $log) { if ($entry -match "^First responsive window after [0-9]+ ms$") { Write-Host "::notice::$entry" } }
+            $log
+            if ($proc.ExitCode -ne 0 -or $log[-1] -ne 'PASS') { throw "Runner $($proc.ExitCode) $log" }
+          } catch {
+            Write-Host "::error::$($_.Exception.Message)"
+            throw
+          } finally {
+            Remove-LocalUser -Name $user
+          }
