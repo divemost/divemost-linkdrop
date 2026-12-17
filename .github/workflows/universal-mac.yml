@@ -31,14 +31,15 @@ jobs:
       - name: Merge the two 64-bit slices and ad hoc sign the final bundle
         run: |
           set -euo pipefail
+          trap 'echo "::error::Failed command $BASH_COMMAND at $LINENO"' ERR
           exe=Linkdrop.app/Contents/MacOS/Linkdrop
           ditto apple/Linkdrop.app Linkdrop.app
           lipo -create "intel/$exe" "apple/$exe" -output "$exe"
           chmod +x "$exe"
           codesign --force --sign - --timestamp=none Linkdrop.app
           codesign --verify --strict --all-architectures --verbose=2 Linkdrop.app
-          lipo -verify_arch x86_64 arm64 "$exe"
-          vtool -show-build "$exe"
+          lipo "$exe" -verify_arch x86_64 arm64
+          echo "::notice::$(lipo -archs "$exe")"
           ditto -c -k --sequesterRsrc --keepParent Linkdrop.app "$ZIP"
           echo "::notice::$(shasum -a 256 "./$ZIP")"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -63,7 +64,7 @@ jobs:
           gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n macOS-Universal
           ditto -x -k "$ZIP" test
           codesign --verify --strict --all-architectures --verbose=2 test/Linkdrop.app
-          lipo -verify_arch x86_64 arm64 test/Linkdrop.app/Contents/MacOS/Linkdrop
+          lipo test/Linkdrop.app/Contents/MacOS/Linkdrop -verify_arch x86_64 arm64
       - name: Check that the native app creates a visible window
         run: |
           set -euo pipefail
@@ -84,8 +85,8 @@ jobs:
           print("::error::No visible Linkdrop window for process \\(pid)")
           exit(1)
           SWIFT
-          swiftc window.swift -o check-window
-          arch -"$(uname -m)" test/Linkdrop.app/Contents/MacOS/Linkdrop >launch.log 2>&1 &
+          swiftc window.swift -o check-window 2> swift.log || { echo "::error::$(head -c 700 swift.log | tr '\n' ' ')"; exit 1; }
+          test/Linkdrop.app/Contents/MacOS/Linkdrop >launch.log 2>&1 &
           pid=$!
           trap 'kill -TERM "$pid" 2>/dev/null || true' EXIT
           ./check-window "$pid" || { tail -25 launch.log; exit 1; }
