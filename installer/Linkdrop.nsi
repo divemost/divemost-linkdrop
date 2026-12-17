@@ -1,7 +1,7 @@
 ; SPDX-License-Identifier: GPL-3.0-or-later
 ; Linkdrop Windows installer (NSIS 3, Modern UI 2).
 ;
-; Build:  makensis -DVERSION=0.24.1 -DSTAGE=<folder> -DOUTFILE=<setup.exe> installer/Linkdrop.nsi
+; Build:  makensis -DVERSION=0.24.1 -DSTAGE=<absolute folder> -DOUTFILE=<setup.exe> installer/Linkdrop.nsi
 ; STAGE must hold exactly the files shipped in the release ZIP:
 ;   Linkdrop.exe, README.txt, LICENSE, THIRD-PARTY-NOTICES.md
 ;
@@ -51,8 +51,10 @@ VIAddVersionKey "FileDescription" "${APP_NAME} ${VERSION} Setup"
 VIAddVersionKey "CompanyName" "${PUBLISHER}"
 VIAddVersionKey "LegalCopyright" "GPL-3.0-or-later"
 
-!define MUI_ICON "${__FILEDIR__}/../Linkdrop.ico"
-!define MUI_UNICON "${__FILEDIR__}/../Linkdrop.ico"
+; makensis compiles from this script's folder, so repo files are one level up.
+; Keep STAGE absolute (CI passes $PWD/stage).
+!define MUI_ICON "../Linkdrop.ico"
+!define MUI_UNICON "../Linkdrop.ico"
 !define MUI_ABORTWARNING
 !define MUI_COMPONENTSPAGE_NODESC
 

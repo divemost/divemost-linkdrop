@@ -18,7 +18,7 @@ Install with `Linkdrop-<version>-Windows-Setup.exe` from [Releases](https://gith
 
 Windows with .NET Framework 4.8 and the included Framework compiler: run `Run regression tests.cmd` and `Build Linkdrop.cmd`. See [README.txt](README.txt) for instructions and [AUDIT.md](AUDIT.md) for limitations and outstanding tests. This is a preview, not a fully validated release. The application currently links to GitHub Releases; a signed self-updater is not implemented.
 
-The installer is built in CI from the tested ZIP with NSIS (`installer/Linkdrop.nsi`). Locally: `makensis -DVERSION=<version> -DSTAGE=<folder with the ZIP contents> installer/Linkdrop.nsi`.
+The installer is built in CI from the tested ZIP with NSIS (`installer/Linkdrop.nsi`). Locally: `makensis -DVERSION=<version> -DSTAGE=<absolute path to a folder with the ZIP contents> installer/Linkdrop.nsi`.
 
 ## License
 
