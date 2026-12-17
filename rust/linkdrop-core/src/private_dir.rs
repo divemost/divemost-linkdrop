@@ -2,8 +2,21 @@
 //! Protect application-owned private directories before storing credentials
 //! or trust receipts. No recursive permission changes.
 use std::{fs, io, path::Path};
+/// Recovery only inspects existing directories. Do not create or set ACLs
+/// on a fresh install until a transaction or credential session needs one.
+pub(crate) fn protect_if_present(path: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => protect_directory(path, meta).map(|()| true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 pub(crate) fn protect(path: &Path) -> io::Result<()> {
-    let meta = fs::symlink_metadata(path)?;
+    protect_directory(path, fs::symlink_metadata(path)?)
+}
+
+fn protect_directory(path: &Path, meta: fs::Metadata) -> io::Result<()> {
     if !meta.is_dir() || meta.file_type().is_symlink() {
         return Err(io::Error::other(
             "Private directory is not a regular directory",
@@ -220,6 +233,16 @@ mod win {
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recovery_skips_missing_directories_and_rejects_files() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("not-created");
+        assert!(!super::protect_if_present(&path).unwrap());
+        assert!(!path.exists());
+        std::fs::write(&path, "test").unwrap();
+        assert!(super::protect_if_present(&path).is_err());
+    }
+
     #[test]
     fn private_directory_is_protected_and_rechecked() {
         let d = tempfile::tempdir().unwrap();

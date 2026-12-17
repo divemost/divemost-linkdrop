@@ -185,10 +185,13 @@ fn read_firefox(profile: &Path) -> Result<String, String> {
     }
     Ok(clean)
 }
-fn session_root() -> Result<PathBuf, String> {
+fn session_path() -> Result<PathBuf, String> {
     let base = directories::ProjectDirs::from("net", "Divemost", "Linkdrop Rust")
         .ok_or("User data directory unavailable.")?;
-    let root = base.data_local_dir().join("credential-sessions");
+    Ok(base.data_local_dir().join("credential-sessions"))
+}
+fn session_root() -> Result<PathBuf, String> {
+    let root = session_path()?;
     fs::create_dir_all(&root).map_err(|_| "Cannot create credential session directory.")?;
     crate::private_dir::protect(&root)
         .map_err(|_| "Cannot verify credential session directory permissions.")?;
@@ -197,7 +200,13 @@ fn session_root() -> Result<PathBuf, String> {
 /// Call after acquiring the app's single-instance lock. Only remove regular
 /// cookie files in known, private session directories; never follow links.
 pub fn cleanup_abandoned() -> Result<(), String> {
-    cleanup_in(&session_root()?)
+    let root = session_path()?;
+    if !crate::private_dir::protect_if_present(&root)
+        .map_err(|_| "Cannot verify credential session directory permissions.")?
+    {
+        return Ok(());
+    }
+    cleanup_in(&root)
 }
 fn cleanup_in(root: &Path) -> Result<(), String> {
     for entry in fs::read_dir(root).map_err(|_| "Cannot inspect credential sessions.")? {

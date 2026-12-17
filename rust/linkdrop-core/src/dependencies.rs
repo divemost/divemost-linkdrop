@@ -508,11 +508,15 @@ fn scan_rows(
 }
 // A crash or unverified installer exit must never silently permit another
 // package operation. Keep a private, persistent marker before launching.
-fn transaction_marker() -> std::io::Result<PathBuf> {
+fn transaction_dir() -> std::io::Result<PathBuf> {
     let d = directories::ProjectDirs::from("net", "Divemost", "Linkdrop Rust")
         .ok_or_else(|| std::io::Error::other("Application data unavailable"))?
         .data_local_dir()
         .join("package-transaction");
+    Ok(d)
+}
+fn transaction_marker() -> std::io::Result<PathBuf> {
+    let d = transaction_dir()?;
     std::fs::create_dir_all(&d)?;
     crate::private_dir::protect(&d)?;
     Ok(d.join("pending"))
@@ -541,7 +545,11 @@ fn begin_marker(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 pub fn package_recovery_required() -> std::io::Result<bool> {
-    marker_pending(&transaction_marker()?)
+    let dir = transaction_dir()?;
+    if !crate::private_dir::protect_if_present(&dir)? {
+        return Ok(false);
+    }
+    marker_pending(&dir.join("pending"))
 }
 /// Call only after explicit user confirmation that the external manager and
 /// its installers have finished, with the application's instance lock held.
