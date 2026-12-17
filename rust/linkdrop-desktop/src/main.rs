@@ -26,6 +26,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+const SETTINGS_SIZE: Size = Size::new(860., 832.);
 const LOGO: &[u8] = include_bytes!("../../../Linkdrop.png");
 fn window_icon() -> window::Icon {
     let rgba = ::image::load_from_memory(LOGO)
@@ -135,6 +136,7 @@ struct App {
     quality: String,
     folder: String,
     rows: Vec<ToolStatus>,
+    initial_scan_pending: bool,
     worker: Option<Worker>,
     pending_media: Option<Purpose>,
     details: bool,
@@ -186,7 +188,7 @@ fn chevron(dark: bool, expanded: bool) -> image::Handle {
 impl App {
     fn new(lock: Arc<std::fs::File>, settings: Settings) -> Self {
         let mut a = Self::initial_state(lock, settings);
-        a.scan();
+        a.initial_scan_pending = true;
         a
     }
     fn initial_state(lock: Arc<std::fs::File>, settings: Settings) -> Self {
@@ -206,6 +208,7 @@ impl App {
             format: VIDEO[0].into(),
             quality: RESOLUTION[0].into(),
             rows: dependencies::empty(),
+            initial_scan_pending: false,
             worker: None,
             pending_media: None,
             details: false,
@@ -313,8 +316,9 @@ impl App {
         dependencies::tools(&self.rows).is_some()
     }
     fn checking_required(&self) -> bool {
-        self.worker.as_ref().is_some_and(|w| w.kind == Kind::Scan)
-            && self.rows.iter().take(2).any(|r| !r.checked)
+        self.initial_scan_pending
+            || (self.worker.as_ref().is_some_and(|w| w.kind == Kind::Scan)
+                && self.rows.iter().take(2).any(|r| !r.checked))
     }
     fn can_start(&self) -> bool {
         (self.ready() || self.checking_required()) && !self.downloading() && !self.updating()
@@ -342,6 +346,7 @@ impl App {
         if self.busy() {
             return;
         }
+        self.initial_scan_pending = false;
         self.status = "Checking required tools…".into();
         self.dependency_status = "Checking dependencies…".into();
         self.dependency_progress = 0.;
@@ -835,7 +840,8 @@ impl App {
                 .unwrap_or_default()
                 .into();
             let (id, task) = window::open(window::Settings {
-                size: Size::new(752., 720.),
+                size: SETTINGS_SIZE,
+                visible: !cfg!(windows),
                 min_size: Some(Size::new(670., 400.)),
                 position: window::Position::Centered,
                 decorations: false,
@@ -906,7 +912,9 @@ impl App {
                         .map(Message::Frame);
                 }
                 #[cfg(not(windows))]
-                let _ = id;
+                if id == self.main_id {
+                    self.scan();
+                }
             }
             Message::DragSettings => {
                 if let Some(id) = self.dialog {
@@ -980,7 +988,16 @@ impl App {
             Message::Start => self.start(Purpose::Download),
             Message::Cancel => self.cancel(),
             #[cfg(windows)]
-            Message::Frame(action) => return self.frame.update(action).map(Message::Frame),
+            Message::Frame(action) => {
+                let ready = matches!(action, windows_frame::Action::Attached(_, _));
+                let task = self.frame.update(action).map(Message::Frame);
+                // Give the window priority over starting external tools on first launch.
+                return if ready {
+                    task.chain(Task::done(Message::Check))
+                } else {
+                    task
+                };
+            }
             Message::CloseRequested(_) => {}
             Message::WindowResized(id, size) => {
                 if id != self.main_id {
@@ -1197,6 +1214,8 @@ fn main() -> iced::Result {
             let mut app = App::new(lock.clone(), settings.clone());
             let (main_id, open) = window::open(window::Settings {
                 size: Size::new(840., 540.),
+                // Attach the native frame and icons before Explorer sees the window.
+                visible: !cfg!(windows),
                 min_size: Some(Size::new(700., 480.)),
                 icon: Some(window_icon()),
                 decorations: !cfg!(windows),
@@ -1256,6 +1275,17 @@ mod startup_tests {
         }
         rows
     }
+    #[test]
+    fn download_is_available_before_the_first_window_is_shown() {
+        let mut app = App::new(Arc::new(tempfile::tempfile().unwrap()), Settings::default());
+        assert!(app.worker.is_none());
+        assert!(app.can_start());
+        app.links = "https://example.org/video".into();
+        app.start(Purpose::Download);
+        assert_eq!(app.pending_media, Some(Purpose::Download));
+        assert!(app.worker.is_none());
+    }
+
     #[test]
     fn stable_startup_and_late_catalog_updates() {
         let (mut app, tx) = checking();

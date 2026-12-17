@@ -15,7 +15,7 @@ use windows_sys::Win32::{
         },
     },
     UI::{
-        HiDpi::GetDpiForWindow,
+        HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi},
         Input::KeyboardAndMouse::EnableWindow,
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::*,
@@ -67,15 +67,61 @@ fn maximize_limits(monitor: RECT, work: RECT) -> (POINT, POINT) {
     )
 }
 
+// winresource embeds Linkdrop.ico as group 1. LR_SHARED keeps the handles
+// valid for the process lifetime, independently of winit's small window icon.
+unsafe fn set_icons(hwnd: HWND) {
+    let instance =
+        GetWindowLongPtrW(hwnd, GWLP_HINSTANCE) as windows_sys::Win32::Foundation::HINSTANCE;
+    let dpi = GetDpiForWindow(hwnd);
+    for (kind, metric) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)] {
+        let size = GetSystemMetricsForDpi(metric, dpi);
+        let icon = LoadImageW(
+            instance,
+            std::ptr::without_provenance(1), // MAKEINTRESOURCEW(1)
+            IMAGE_ICON,
+            size,
+            size,
+            LR_SHARED,
+        );
+        if !icon.is_null() {
+            SendMessageW(hwnd, WM_SETICON, kind as usize, icon as isize);
+        } else if kind == ICON_BIG {
+            let small = SendMessageW(hwnd, WM_GETICON, ICON_SMALL as usize, 0);
+            if small != 0 {
+                SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, small);
+            }
+        }
+    }
+}
+
+fn dialog_bounds(area: RECT, parent: RECT, scale: f32) -> RECT {
+    let inset = (12. * scale).round() as i32;
+    let fit = |size: f32, available: i32| {
+        ((size * scale).round() as i32)
+            .min(available - 2 * inset)
+            .max(1)
+    };
+    let w = fit(super::SETTINGS_SIZE.width, area.right - area.left);
+    let h = fit(super::SETTINGS_SIZE.height, area.bottom - area.top);
+    let left = ((parent.left + parent.right - w) / 2)
+        .min(area.right - inset - w)
+        .max(area.left + inset);
+    let top = ((parent.top + parent.bottom - h) / 2)
+        .min(area.bottom - inset - h)
+        .max(area.top + inset);
+    RECT {
+        left,
+        top,
+        right: left + w,
+        bottom: top + h,
+    }
+}
+
 fn attach(window: &dyn window::Window, owner: Option<isize>) -> Option<isize> {
     let hwnd = handle(window)?;
     // SAFETY: Iced invokes this on the owner thread with a live HWND.
-    // The small icon belongs to winit for the lifetime of this window.
     unsafe {
-        let icon = SendMessageW(hwnd, WM_GETICON, ICON_SMALL as usize, 0);
-        if icon != 0 {
-            SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icon);
-        }
+        set_icons(hwnd);
         let no_border = 0xffff_fffe_u32; // DWMWA_COLOR_NONE
         DwmSetWindowAttribute(
             hwnd,
@@ -97,26 +143,14 @@ fn attach(window: &dyn window::Window, owner: Option<isize>) -> Option<isize> {
                 let mut rect = area;
                 GetWindowRect(parent, &mut rect);
                 let scale = GetDpiForWindow(parent) as f32 / 96.;
-                let inset = (12. * scale) as i32;
-                let w = ((752. * scale) as i32)
-                    .min(area.right - area.left - 2 * inset)
-                    .max(1);
-                let h = ((720. * scale) as i32)
-                    .min(area.bottom - area.top - 2 * inset)
-                    .max(1);
-                let x = ((rect.left + rect.right - w) / 2)
-                    .min(area.right - inset - w)
-                    .max(area.left + inset);
-                let y = ((rect.top + rect.bottom - h) / 2)
-                    .min(area.bottom - inset - h)
-                    .max(area.top + inset);
+                let bounds = dialog_bounds(area, rect, scale);
                 SetWindowPos(
                     hwnd,
                     std::ptr::null_mut(),
-                    x,
-                    y,
-                    w,
-                    h,
+                    bounds.left,
+                    bounds.top,
+                    bounds.right - bounds.left,
+                    bounds.bottom - bounds.top,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
             }
@@ -240,7 +274,6 @@ use iced::{Element, Font, Task};
 pub enum Action {
     Opened(window::Id),
     Attached(window::Id, Option<isize>),
-    DialogAttached,
     Minimize(window::Id),
     ToggleMaximize(window::Id),
     Maximized(bool),
@@ -257,9 +290,10 @@ pub struct Frame {
 impl Frame {
     pub fn attach_dialog(&self, id: window::Id) -> Task<Action> {
         let Some(parent) = self.owner else {
-            return Task::none();
+            return window::set_mode(id, window::Mode::Windowed);
         };
-        window::run(id, move |w| attach(w, Some(parent))).map(|_| Action::DialogAttached)
+        window::run(id, move |w| attach(w, Some(parent)))
+            .then(move |_| window::set_mode(id, window::Mode::Windowed))
     }
     pub fn update(&mut self, action: Action) -> Task<Action> {
         match action {
@@ -269,13 +303,13 @@ impl Frame {
             // Restore the standard title bar if the OS could not install our hit testing.
             Action::Attached(id, None) => {
                 self.native_fallback = true;
-                window::toggle_decorations(id)
+                window::toggle_decorations(id).chain(window::set_mode(id, window::Mode::Windowed))
             }
-            Action::DialogAttached => Task::none(),
             Action::Attached(id, Some(owner)) => {
                 self.owner = Some(owner);
                 self.id = Some(id);
-                window::is_maximized(id).map(Action::Maximized)
+                window::set_mode(id, window::Mode::Windowed)
+                    .chain(window::is_maximized(id).map(Action::Maximized))
             }
             Action::Minimize(id) => window::minimize(id, true),
             Action::ToggleMaximize(id) => window::toggle_maximize(id),
@@ -387,4 +421,31 @@ fn maximize_reserves_taskbar_on_secondary_monitor() {
         },
     );
     assert_eq!((pos.x, pos.y, size.x, size.y), (0, 0, 1920, 1032));
+}
+
+#[test]
+fn settings_fit_scaled_1080p_work_areas() {
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let area = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080 - (48. * scale) as i32,
+        };
+        let parent = RECT {
+            left: -300,
+            top: 700,
+            right: 300,
+            bottom: 1100,
+        };
+        let bounds = dialog_bounds(area, parent, scale);
+        let margin = (12. * scale) as i32;
+        assert!(bounds.top >= area.top + margin && bounds.bottom <= area.bottom - margin);
+        assert!(bounds.left >= area.left + margin && bounds.right <= area.right - margin);
+        assert_eq!(bounds.right - bounds.left, (860. * scale) as i32);
+        assert_eq!(
+            bounds.bottom - bounds.top,
+            ((832. * scale) as i32).min(area.bottom - 2 * margin)
+        );
+    }
 }

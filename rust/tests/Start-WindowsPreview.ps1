@@ -17,10 +17,70 @@ public static class LinkdropWindowTest {
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr hwnd, out Rect rect);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hwnd, ref Point point);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hwnd, uint cmd);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out Rect rect, int size);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
 }
 '@
+}
+function Test-WindowIcons([IntPtr] $Window) {
+    # WM_GETICON should return both sizes as soon as the window is visible.
+    foreach ($kind in 0,1) {
+        $icon = [LinkdropWindowTest]::SendMessage($Window, 0x7f, $kind, 0)
+        if ($icon -eq 0) { throw "Missing window icon $kind" }
+        $bitmap = [System.Drawing.Icon]::FromHandle($icon).ToBitmap()
+        try {
+            # Check for the mint logo, so a generic application icon cannot pass.
+            $found = $false
+            for ($x = 0; $x -lt $bitmap.Width -and !$found; $x++) {
+                for ($y = 0; $y -lt $bitmap.Height; $y++) {
+                    $c = $bitmap.GetPixel($x,$y)
+                    if ($c.A -gt 200 -and $c.G -gt 160 -and $c.B -gt 140 -and $c.G -gt ($c.R + 70)) {
+                        $found = $true
+                        break
+                    }
+                }
+            }
+            if (!$found) { throw "Unexpected artwork for window icon $kind" }
+        } finally { $bitmap.Dispose() }
+    }
+}
+function Test-Settings([IntPtr] $Window) {
+    $scale = [LinkdropWindowTest]::GetDpiForWindow($Window) / 96.0
+    $work = [System.Windows.Forms.Screen]::FromHandle($Window).WorkingArea
+    $rect = [LinkdropWindowTest+Rect]::new()
+    if (![LinkdropWindowTest]::GetClientRect($Window,[ref]$rect)) { throw 'No client bounds' }
+    # Move over the gear, press and release it.
+    $coords = ([int](22 * $scale) -shl 16) -bor ($rect.Right - [int](161 * $scale))
+    foreach ($msg in 0x200,0x201,0x202) {
+        $null = [LinkdropWindowTest]::SendMessage($Window,$msg,[int]($msg -eq 0x201),$coords)
+        Start-Sleep -Milliseconds 100
+    }
+    for ($i = 0; $i -lt 50; $i++) {
+        $dialog = [LinkdropWindowTest]::GetWindow($Window,6) # GW_ENABLEDPOPUP
+        if ($dialog -ne $Window -and [LinkdropWindowTest]::IsWindowVisible($dialog)) { break }
+        Start-Sleep -Milliseconds 100
+    }
+    if ($dialog -eq $Window -or ![LinkdropWindowTest]::GetWindowRect($dialog,[ref]$rect)) {
+        throw 'Settings did not open'
+    }
+    $margin = [int](12 * $scale)
+    $width = [Math]::Min([int](860 * $scale), $work.Width - 2 * $margin)
+    $height = [Math]::Min([int](832 * $scale), $work.Height - 2 * $margin)
+    if ($rect.Right - $rect.Left -ne $width -or $rect.Bottom - $rect.Top -ne $height -or
+        $rect.Left -lt $work.Left -or $rect.Top -lt $work.Top -or
+        $rect.Right -gt $work.Right -or $rect.Bottom -gt $work.Bottom) {
+        throw "Expected Settings ${width}x${height} inside $work, got $($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)"
+    }
+    $null = [LinkdropWindowTest]::SendMessage($dialog,0x10,0,0) # WM_CLOSE
+    for ($i = 0; $i -lt 50; $i++) {
+        if ([LinkdropWindowTest]::IsWindowEnabled($Window)) { return }
+        Start-Sleep -Milliseconds 100
+    }
+    throw 'Settings did not return control to the main window'
 }
 function Test-WindowState([IntPtr] $Window, [bool] $Maximized) {
     $work = [System.Windows.Forms.Screen]::FromHandle($Window).WorkingArea
@@ -59,17 +119,22 @@ try {
     $deadline = $start.AddSeconds(25)
     $ready = $null
     do {
-        Start-Sleep -Milliseconds 250
+        Start-Sleep -Milliseconds 50
         $process.Refresh()
         if ($process.HasExited) { throw "Early exit ($($process.ExitCode))" }
         if ($process.MainWindowHandle -ne 0 -and $process.MainWindowTitle -like 'Linkdrop 0.*' -and $process.Responding) {
-            if (!$ready) { $ready = Get-Date }
+            if (!$ready) {
+                $ready = Get-Date
+                Write-Host "First responsive window after $([int](($ready - $start).TotalMilliseconds)) ms"
+                Test-WindowIcons $process.MainWindowHandle
+            }
             if (((Get-Date) - $ready).TotalSeconds -ge 3) { break }
         } else {
             $ready = $null
         }
         if ((Get-Date) -ge $deadline) { throw "No responsive Linkdrop window. Title '$($process.MainWindowTitle)'" }
     } while ($true)
+    Test-Settings $process.MainWindowHandle
     Test-WindowState $process.MainWindowHandle $true
     Test-WindowState $process.MainWindowHandle $false
     if (!$process.CloseMainWindow() -or !$process.WaitForExit(15000)) { throw 'Window did not close normally' }

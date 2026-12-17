@@ -175,6 +175,8 @@ with tempfile.TemporaryDirectory(prefix="linkdrop-linux-test-") as directory:
         win = wait_for("separate settings window", lambda: x("search", "--onlyvisible", "--pid", proc.pid, "--name", "Settings$").splitlines()[-1])
         activate(win)
         capture(win, "03-settings")
+        if geometry(win) != (860, 832):
+            raise RuntimeError(f"Unexpected Settings size: {geometry(win)}")
         x("mousemove", "--window", win, 260, 340, "click", "--repeat", 8, "5")
         capture(win, "10-advanced")
         click(win, 230, 29)

@@ -627,23 +627,25 @@ impl App {
         });
         let body = match self.page {
             Page::Dependencies => self.dependency_page(),
-            Page::About => container(self.about_page())
-                .padding(iced::Padding::default().right(26))
-                .into(),
+            Page::About => self.about_page(),
             _ => self.preferences(),
         };
         column![
             tabs,
             checks,
-            scrollable(body)
-                .id("settings-body")
-                .direction(scrollable::Direction::Vertical(
-                    scrollable::Scrollbar::new().width(8).scroller_width(7)
-                ))
-                .style(scroll_style)
-                .height(Length::Fill)
-                .width(Length::Fill)
-                .spacing(18),
+            // Reserve the same margin even when a taller window hides the scrollbar.
+            scrollable(
+                container(body)
+                    .width(Length::Fill)
+                    .padding(iced::Padding::default().right(26))
+            )
+            .id("settings-body")
+            .direction(scrollable::Direction::Vertical(
+                scrollable::Scrollbar::new().width(8).scroller_width(7)
+            ))
+            .style(scroll_style)
+            .height(Length::Fill)
+            .width(Length::Fill),
             (!self.settings_error.is_empty())
                 .then(|| text(&self.settings_error).color(self.muted()).size(13)),
             column![
