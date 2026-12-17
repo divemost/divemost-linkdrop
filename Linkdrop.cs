@@ -474,8 +474,18 @@ sealed class MainWindow : LinkdropWindow {
         foreach(int h in heights)group.RowStyles.Add(h==0?new RowStyle(SizeType.AutoSize):new RowStyle(SizeType.Absolute,h));
         return group;
     }
+    internal static Rectangle SettingsBounds(Rectangle owner,Rectangle work,Size preferred){
+        // Keep the tab strip and footer accessible even when the owner is
+        // close to an edge or the dialog has been scaled for larger fonts.
+        int inset=Math.Min(12,Math.Min(work.Width,work.Height)/4);
+        work.Inflate(-inset,-inset);
+        int width=Math.Min(preferred.Width,work.Width),height=Math.Min(preferred.Height,work.Height);
+        int x=owner.Left+(owner.Width-width)/2,y=owner.Top+(owner.Height-height)/2;
+        return new Rectangle(Math.Max(work.Left,Math.Min(x,work.Right-width)),
+            Math.Max(work.Top,Math.Min(y,work.Bottom-height)),width,height);
+    }
     void ShowSettings(int initialTab=0){
-        using(var d=new LinkdropWindow {Text="Linkdrop — Settings",Font=Font,ClientSize=new Size(752,720),StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false,BackColor=BackColor,AutoScaleMode=AutoScaleMode.Font}){
+        using(var d=new LinkdropWindow {Text="Linkdrop — Settings",Font=Font,ClientSize=new Size(752,720),StartPosition=FormStartPosition.Manual,MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false,BackColor=BackColor,AutoScaleMode=AutoScaleMode.Font}){
             var dialogIcon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);d.Icon=dialogIcon;d.Disposed+=(a,b)=>{if(dialogIcon!=null)dialogIcon.Dispose();};
             var shell=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(32,10,6,20),ColumnCount=1,RowCount=3};
             shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));shell.RowStyles.Add(new RowStyle(SizeType.Absolute,42));shell.RowStyles.Add(new RowStyle(SizeType.Percent,100));shell.RowStyles.Add(new RowStyle(SizeType.Absolute,48));d.Controls.Add(shell);
@@ -657,7 +667,11 @@ sealed class MainWindow : LinkdropWindow {
             test.Click+=(a,b)=>{if(test.Enabled&&commit()){checkUrl=CheckLink(testLink.Text);doTest=true;d.DialogResult=DialogResult.OK;}};
             inspectHere.Click+=(a,b)=>{if(inspectHere.Enabled){checkUrl=CheckLink(formatLink.Text);doInspect=true;d.DialogResult=DialogResult.OK;}};
             method.SelectedIndex=browserSpec!=null?2:cookieFile!=null?1:0;refresh();UiTheme.Apply(d);
-            d.Load+=(a,b)=>{signScale=t.RowStyles[1].Height/42f;refresh();var work=Screen.FromControl(this).WorkingArea;int w=Math.Min(d.Width,Math.Max(1,work.Width-24));int h=Math.Min(d.Height,Math.Max(1,work.Height-24));if(d.Width!=w||d.Height!=h)d.Size=new Size(w,h);};
+            d.Load+=(a,b)=>{
+                signScale=t.RowStyles[1].Height/42f;
+                refresh();
+                d.Bounds=SettingsBounds(Bounds,Screen.FromControl(this).WorkingArea,d.Size);
+            };
             var wheel=new SettingsWheel(d,()=>general.Visible?general:about.Visible?about:dependencies.Page);
             Application.AddMessageFilter(wheel);
             dependencies.Changed+=checks;

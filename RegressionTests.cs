@@ -34,6 +34,11 @@ static class RegressionTests {
     [STAThread] static int Main(){
         try{
             CheckSettingsScrolling();
+            var settingsSize=new Size(752,720);
+            Check(MainWindow.SettingsBounds(new Rectangle(92,45,840,455),new Rectangle(0,0,1024,680),settingsSize)==
+                new Rectangle(136,12,752,656),"Short display keeps Settings tabs and footer on screen");
+            Check(MainWindow.SettingsBounds(new Rectangle(-1920,0,1920,1040),new Rectangle(-1920,0,1920,1040),settingsSize)==
+                new Rectangle(-1336,160,752,720),"Center Settings over a maximized secondary window");
             foreach(string value in new[]{"","space path","C:\\folder with space\\","a\"b","x\\\\\"y","日本語 – español","--dangerous-looking","a&b|c%"})QuoteRoundTrip(value);
             string id="dQw4w9WgXcQ",canonical="https://www.youtube.com/watch?v="+id;
             foreach(string link in new[]{canonical,"https://youtu.be/"+id,"https://www.youtube.com/shorts/"+id,"https://www.youtube.com/live/"+id})Check(MainWindow.VideoLink(link)==canonical,"Canonical video URL");
