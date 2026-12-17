@@ -1,7 +1,19 @@
 LINKDROP 0.24.1 | Windows desktop downloader
 ========================================
 
-BUILD AND RUN
+INSTALL (RECOMMENDED)
+- Run Linkdrop-0.24.1-Windows-Setup.exe. It installs for your Windows account
+  only, into %LOCALAPPDATA%\Programs\Linkdrop, with no administrator prompt,
+  and adds Linkdrop to the Start menu (desktop shortcut optional).
+- The preview is not code-signed; SmartScreen may ask you to confirm.
+  Compare the file with SHA256SUMS.txt from the release first.
+- Installing a newer version over an existing one keeps your settings.
+- Uninstall from Settings > Apps. Your settings, saved sign-in choice and
+  first-run marker are kept unless you tick "Settings and saved sign-in
+  choice". A "tools" folder you added next to Linkdrop.exe is never removed.
+- Silent install: Linkdrop-0.24.1-Windows-Setup.exe /S
+
+BUILD AND RUN (ZIP OR SOURCE)
 1. Extract the entire ZIP into a folder you own (e.g. Documents\Linkdrop-0.24.1).
 2. For a compiled release, double-click Linkdrop.exe. If building from source,
    double-click Build Linkdrop.cmd; it uses the Windows .NET Framework 4.x
@@ -393,6 +405,7 @@ VERSION 0.24.1 — Windows prerelease, layout fixes
   left under the actions.
 - Settings > General rows grow to fit long descriptions (for example a long
   dependency status or large text) instead of cutting them off.
+- New per-user installer (Linkdrop-0.24.1-Windows-Setup.exe) alongside the ZIP.
 - Release publishing again requires an explicit opt-in; an existing release
   is never silently left in place for a different commit.
 - Recheck the UI at normal and high-DPI scaling on Windows.

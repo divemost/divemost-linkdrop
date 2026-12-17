@@ -116,3 +116,10 @@ New Windows regression cases cover parsing, duplicate IDs, invalid/empty lists, 
 - A version-independent per-user, per-session named mutex is acquired before any setup or main window appears. An auto-reset named event requests activation of the existing window; Windows may restrict foreground activation. The lock is held for the complete UI lifetime and released on exit; abandoned mutex ownership is recovered.
 - Setup completion is recorded only after the required tools are verified. Later launches open directly and independently verify readiness before enabling downloads. Removing the marker re-runs setup.
 - Windows tests still required: simultaneous starts, second launch during setup or a modal dialog, minimized window activation, abnormal termination and restart, different Windows users, missing dependency after successful setup.
+
+## 0.24.1 — per-user installer
+
+- NSIS installer (`installer/Linkdrop.nsi`), built in CI from the files in the tested ZIP. Installs to `%LOCALAPPDATA%\Programs\Linkdrop` without elevation, with a Start menu shortcut, an optional desktop shortcut and an HKCU Apps entry.
+- The uninstaller deletes only the files it installed. A user-added `tools` folder next to `Linkdrop.exe` is kept. App data (`%LOCALAPPDATA%\Linkdrop`, `HKCU\Software\Linkdrop`) is removed only when chosen.
+- Verified under Wine: silent install, install over an existing copy, silent uninstall (tools folder and settings kept; shortcut and Apps entry removed).
+- Windows tests still required: interactive pages at 100–200% scaling, SmartScreen on the unsigned installer, upgrade while Linkdrop is running (Retry/Cancel prompt), uninstall with settings removal, a standard (non-admin) account, and first-run setup after installation.

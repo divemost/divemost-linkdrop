@@ -2,6 +2,7 @@
 
 ## 0.24.1 — Windows prerelease
 
+- New per-user Windows installer (no admin rights) with Start menu entry, optional desktop shortcut and uninstaller; app settings are kept unless removal is chosen.
 - Status explanation sits directly under the status line again; Cancel / Download stay the last row.
 - The window shrinks back when the explanation clears instead of leaving an empty band.
 - General settings rows grow to fit long descriptions instead of clipping them.
