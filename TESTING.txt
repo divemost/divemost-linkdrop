@@ -1,0 +1,9 @@
+Linkdrop 0.24.1 Windows preview for PR #4
+Source 9ecdd9b7206b39b2f8f076aa43874519a9eeaf17
+https://github.com/divemost/divemost-linkdrop/actions/runs/50029949946
+
+This unsigned Windows preview keeps maximized windows inside the monitor work area.
+It also gives Settings wider margins, smaller controls and room for wrapped instructions.
+Run Linkdrop.exe directly or run Linkdrop-0.24.1-Windows-Setup.exe to install.
+Both copies are tested for startup, maximize, restore and clean shutdown on Windows.
+See SHA256SUMS.txt for hashes.

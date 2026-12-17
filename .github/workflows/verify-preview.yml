@@ -1,0 +1,78 @@
+name: Check both Windows downloads from build 9ecdd9b
+on:
+  push:
+    branches: [preview/windows-9ecdd9b]
+    paths: [.github/workflows/verify-preview.yml]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch and verify Windows build archives
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          function Get-VerifiedArchive($id, $digest, $name) {
+            gh api "repos/divemost/divemost-linkdrop/actions/artifacts/$id/zip" > $name
+            if ($LASTEXITCODE -ne 0) { throw "Cannot fetch $name" }
+            if ((Get-FileHash $name).Hash -ne $digest) { throw "Hash mismatch for $name" }
+            Expand-Archive -LiteralPath $name -DestinationPath staging -Force
+          }
+          Get-VerifiedArchive 17104296277 'a63159e441c12770b774cd4bc7c90133c15c64393b988f81c57d6c7a04831bc2' portable.zip
+          Get-VerifiedArchive 17104591232 '7319210181a54c159ea7425950f6a4cacc6d4a055d172daa06f47eeebf070bd8' setup.zip
+          Expand-Archive -LiteralPath ./staging/Linkdrop-0.24.1-Windows.zip -DestinationPath portable
+          Copy-Item ./portable/Linkdrop.exe .
+          Copy-Item ./staging/Linkdrop-0.24.1-Windows-Setup.exe .
+      - name: Launch portable Linkdrop, maximize to the work area, restore and exit
+        shell: pwsh
+        run: ./Start-WindowsPreview.ps1 -Path ./Linkdrop.exe
+      - name: Install, check the installed executable, launch, maximize and restore
+        shell: pwsh
+        run: |
+          $setup = (Resolve-Path ./Linkdrop-0.24.1-Windows-Setup.exe).Path
+          $installer = Start-Process -FilePath $setup -ArgumentList '/S' -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "Setup failed $($installer.ExitCode)" }
+          $exe = "$env:LOCALAPPDATA\Programs\Linkdrop\Linkdrop.exe"
+          if ((Get-FileHash $exe).Hash -ne (Get-FileHash Linkdrop.exe).Hash) { throw 'Unexpected installed file' }
+          ./Start-WindowsPreview.ps1 -Path $exe
+  deliver:
+    needs: verify
+    permissions:
+      contents: write
+      actions: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Fetch and verify Windows build archives
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          mkdir staging
+          gh api repos/divemost/divemost-linkdrop/actions/artifacts/17104296277/zip > portable.zip
+          gh api repos/divemost/divemost-linkdrop/actions/artifacts/17104591232/zip > setup.zip
+          echo "a63159e441c12770b774cd4bc7c90133c15c64393b988f81c57d6c7a04831bc2  portable.zip" | sha256sum -c -
+          echo "7319210181a54c159ea7425950f6a4cacc6d4a055d172daa06f47eeebf070bd8  setup.zip" | sha256sum -c -
+          unzip -q portable.zip -d staging
+          unzip -q setup.zip -d staging
+          (cd staging && sha256sum -c SHA256SUMS.txt)
+          unzip -q staging/Linkdrop-0.24.1-Windows.zip Linkdrop.exe
+          cp staging/Linkdrop-0.24.1-Windows-Setup.exe .
+          sha256sum Linkdrop.exe Linkdrop-0.24.1-Windows-Setup.exe > SHA256SUMS.txt
+      - name: Add tested downloads to this preview branch
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f Linkdrop.exe Linkdrop-0.24.1-Windows-Setup.exe SHA256SUMS.txt
+          git commit -m "Add Windows-tested Linkdrop portable and setup preview"
+          git push origin HEAD:refs/heads/preview/windows-9ecdd9b
+
