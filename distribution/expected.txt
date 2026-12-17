@@ -1,0 +1,7 @@
+9b6a70e2804ae3f41bd34fbc6f196aa31e9c86a12f3d0d6677a30415bec0f709  Linkdrop-0.25.0-alpha.1-Linux-ARM64.deb
+c42dda21afeb0f20d58b13a2cd7c2af1ee9ab98e7de9c1c96b5463536c29b696  Linkdrop-0.25.0-alpha.1-Linux-ARM64.tar.gz
+be1626e46cd1bf4b37beb66059d70cc33da405da7632df333ffd7180477382fe  Linkdrop-0.25.0-alpha.1-Linux-x64.deb
+920c8be7390d46edfbf9e62f5e983dfecd222e66054a17cfae9f1ef8876bf493  Linkdrop-0.25.0-alpha.1-Linux-x64.tar.gz
+a9a65bc481494c05713626aefe4d7e783bd5e44614a4770884edb7abca524be6  Linkdrop-0.25.0-alpha.1-Rust-Windows-ARM64-Portable.exe
+23568fc5ad3c95796946077ee311a586bb1eb4430472e520939135eb87f763d6  Linkdrop-0.25.0-alpha.1-Rust-Windows-ARM64-Setup.exe
+33fa740f737ac60515a478e1e61a5b4700442cbb84b72aa181d2e9ff7229115c  Linkdrop-0.25.0-alpha.1-macOS-Universal.zip

@@ -1,0 +1,36 @@
+name: Stage the validated 64-bit packages
+on:
+  push:
+    branches: [release/rust-0.25.0-alpha.1]
+    paths: [.github/workflows/stage-multiplatform.yml]
+permissions:
+  contents: write
+  actions: read
+jobs:
+  collect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_ID: 486489439
+      TAG: v0.25.0-alpha.1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch and verify the exact build outputs
+        run: |
+          set -euo pipefail
+          mkdir staged
+          for record in '50074265712 Linux-x64' '50076010135 Linux-ARM64' '50076010135 Windows-ARM64' '50166186034 macOS-Universal'; do
+            read -r run name <<< "$record"
+            gh run download "$run" -n "$name" --repo "$GITHUB_REPOSITORY" -D staged || { echo "::error::Failed to fetch $name"; exit 1; }
+          done
+          test "$(ls staged | wc -l)" -eq 7
+          (cd staged && sha256sum --strict -c ../distribution/expected.txt)
+          echo "5cea57f65ae247bad3237523b66dcc81982ac19f6d3d92cfc5cb899bff5e46af  distribution/Linkdrop-0.25.0-alpha.1-Third-Party-Notices.zip" | sha256sum -c
+      - name: Update the original draft with ARM licenses and platform packages
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" | jq -e '.draft and .prerelease and .target_commitish=="88b2e84f36742640bbe7cd7bdec25e4576184940" and .tag_name=="v0.25.0-alpha.1" and (.assets|length)==3'
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" distribution/*-Notices.zip --clobber
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" staged/Linkdrop-0.25.0-alpha.1-*
