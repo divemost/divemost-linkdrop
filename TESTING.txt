@@ -1,0 +1,24 @@
+Linkdrop 0.24.1 Windows Forms preview
+Source commit 3bd67e0205862f6938b2a15ba8bcd12450370dbd
+Branch fix/0.24.1-review-fixes (PR #4)
+https://github.com/divemost/divemost-linkdrop/commit/3bd67e0205862f6938b2a15ba8bcd12450370dbd
+
+Linkdrop.exe is an unsigned .NET Framework GUI build made with Mono's C#
+compiler on Linux. It uses the project sources, icon and logo. Run on
+Windows with .NET Framework 4.8. No Mono installation is needed on Windows.
+Check the checksum in PowerShell with Get-FileHash .\Linkdrop.exe -Algorithm SHA256.
+
+The GitHub Actions Windows build and installer for this commit are separate
+artifacts and use Microsoft's compiler. Their hashes will differ.
+https://github.com/divemost/divemost-linkdrop/actions/runs/50019902505
+
+The startup check runs once. Settings > Dependencies shows the latest
+results. Use Check again after installing tools outside Linkdrop. Downloads
+require yt-dlp, FFmpeg and FFprobe. Deno and Node.js are optional alternatives.
+See README.txt for sign-in privacy and usage.
+
+The local smoke test ran under Mono using a stand-in for Windows edit control
+geometry. It listed formats using yt-dlp alone and downloaded a loopback MP4
+with video and audio without a JavaScript runtime. Interactive testing on
+Windows remains outstanding for window snapping, taskbar icon, scaling,
+background WinGet behavior and browser sign-in.
