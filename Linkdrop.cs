@@ -12,7 +12,6 @@ using System.Windows.Forms;
 static class Program {
     // Per-user, per-interactive-session names remain stable across releases.
     static string InstanceName { get { return @"Local\Divemost.Linkdrop." + System.Security.Principal.WindowsIdentity.GetCurrent().User.Value; } }
-    static string SetupMarker { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"Linkdrop","setup-v1.complete"); } }
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern bool FlashWindow(IntPtr window,bool invert);
     static void ActivateExisting(){
@@ -22,11 +21,6 @@ static class Program {
         if(window.WindowState==FormWindowState.Minimized)window.WindowState=FormWindowState.Normal;
         window.Activate();
         if(!SetForegroundWindow(window.Handle))FlashWindow(window.Handle,true);
-    }
-    static bool HasCompletedSetup(){return File.Exists(SetupMarker);}
-    static bool SaveCompletedSetup(){
-        try{Directory.CreateDirectory(Path.GetDirectoryName(SetupMarker));File.WriteAllText(SetupMarker,"verified\r\n");return true;}
-        catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}catch(System.Security.SecurityException){return false;}
     }
     [STAThread] static void Main() {
         Application.EnableVisualStyles(); Application.SetCompatibleTextRenderingDefault(false); UiTheme.Load();
@@ -42,14 +36,6 @@ static class Program {
                     using(var activationTimer=new Timer{Interval=200}){
                         activationTimer.Tick+=(a,b)=>{if(activate.WaitOne(0))ActivateExisting();};
                         activationTimer.Start();
-                        if(!HasCompletedSetup()){
-                            using(var setup=new ToolWindow(true)){
-                                if(setup.ShowDialog()!=DialogResult.OK || setup.AllUsable!=true)return;
-                            }
-                            if(!SaveCompletedSetup())MessageBox.Show("Setup completed, but Linkdrop could not save the setup marker. Setup will be checked again next time.","Linkdrop",MessageBoxButtons.OK,MessageBoxIcon.Warning);
-                        }
-                        // Subsequent launches verify tools on a worker thread. Download
-                        // remains disabled until readiness is established independently.
                         using(var window=new MainWindow())Application.Run(window);
                     }
                 }finally{if(owns)instance.ReleaseMutex();}
@@ -76,11 +62,8 @@ sealed class MainWindow : Form {
     readonly ThemeProgress progress = new ThemeProgress();
     Process running; bool cancelled, closeAfterOperation, cancellationPending; int? deferredExit;
     readonly Timer outputTimer=new Timer{Interval=80};
-    OperationOutput operationOutput; StringBuilder displayBatch; string ytdlp, ffmpeg, deno;
-    
-    bool toolsHealthy=false, localCheckPending=true, dependencyScanRunning=false;
-    string dependencyStatus="Checking dependencies…";
-    int pendingDependencyUpdates; string pendingUpdateKey, notifiedUpdateKey; bool dialogOpen;
+    OperationOutput operationOutput; StringBuilder displayBatch; readonly ToolWindow dependencies;
+    string notifiedUpdateKey; bool dialogOpen;
     readonly Timer notificationTimer=new Timer{Interval=750};
     string selectedClient = "default", cookieFile = null;
     bool autoFallback = true, diagnostics = false, inspecting;
@@ -120,6 +103,9 @@ sealed class MainWindow : Form {
         Text = "Linkdrop "+AppVersion; Font = new Font("Segoe UI", 10f); ForeColor=ink;
         BackColor=UiTheme.Background; ClientSize=new Size(840, 590); MinimumSize=new Size(740, 520);
         AutoScaleMode=AutoScaleMode.Font; StartPosition=FormStartPosition.CenterScreen;
+        dependencies=new ToolWindow(this);
+        dependencies.Changed+=RefreshTools;
+        Disposed+=(s,e)=>dependencies.Dispose();
         var root=new TableLayoutPanel { Dock=DockStyle.None, Anchor=AnchorStyles.Top|AnchorStyles.Left, Padding=new Padding(26,22,26,18), ColumnCount=1, RowCount=14,AutoScroll=false,GrowStyle=TableLayoutPanelGrowStyle.FixedSize };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         mainHost=new Panel{Dock=DockStyle.Fill,Margin=Padding.Empty}; Controls.Add(mainHost);mainHost.Controls.Add(root);mainLayout=root;
@@ -170,7 +156,7 @@ sealed class MainWindow : Form {
         detailsToggle.Dock=DockStyle.Fill;detailsToggle.Margin=Padding.Empty;detailsToggle.Click+=(s,e)=>SetDetails(!detailsVisible);root.Controls.Add(detailsToggle,0,9);
         log.Multiline=true; log.ReadOnly=true; log.ScrollBars=ScrollBars.None; log.WordWrap=true; log.Dock=DockStyle.Fill; log.BackColor=UiTheme.Surface; log.Font=new Font("Consolas",9f); log.Margin=new Padding(0,0,0,5); detailsHost=new Panel{Dock=DockStyle.Fill,Margin=Padding.Empty,Padding=new Padding(0,0,0,10),MinimumSize=Size.Empty};
         detailsHost.Controls.Add(new ThemedLogPanel(log){Dock=DockStyle.Fill});root.Controls.Add(detailsHost,0,10);detailsHost.Controls[0].Visible=false;
-        mode.SelectedIndexChanged+=(s,e)=>SetFormats(); format.SelectedIndexChanged+=(s,e)=>SetQualities(); SetFormats(); RefreshTools(); Shown+=(s,e)=>StartBackgroundCheck();
+        mode.SelectedIndexChanged+=(s,e)=>SetFormats(); format.SelectedIndexChanged+=(s,e)=>SetQualities(); SetFormats(); RefreshTools(); Shown+=(s,e)=>dependencies.Scan();
         AcceptButton=start;
         foreach(Control child in root.Controls)child.TabIndex=root.GetRow(child);
         Shown+=(s,e)=>url.Focus();
@@ -252,99 +238,88 @@ sealed class MainWindow : Form {
     void SetFormats(){Replace(format,mode.SelectedIndex==2?new string[]{"MP3","M4A","Opus","FLAC","WAV","Original audio"}:new string[]{"MP4","MKV"});}
     void SetQualities(){if(format.SelectedIndex<0)return;if(mode.SelectedIndex!=2){qualityLabel.Text="Maximum resolution";Replace(quality,new string[]{"Best available","2160p (4K)","1440p","1080p","720p","480p","360p"});}else{qualityLabel.Text="Encoding quality";bool lossless=format.Text=="FLAC"||format.Text=="WAV"||format.Text=="Original audio";Replace(quality,lossless?new string[]{"Source quality"}:new string[]{"Best (variable)","320 kbps","192 kbps","128 kbps"});} }
     internal static string FindTool(string name){var dirs=new List<string>(); dirs.Add(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"tools")); string local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);dirs.Add(Path.Combine(local,@"Microsoft\WinGet\Links")); foreach(string scope in new string[]{Environment.GetEnvironmentVariable("PATH"),Environment.GetEnvironmentVariable("PATH",EnvironmentVariableTarget.User),Environment.GetEnvironmentVariable("PATH",EnvironmentVariableTarget.Machine)}) if(!String.IsNullOrEmpty(scope))dirs.AddRange(scope.Split(';'));foreach(string raw in dirs){try{string d=Environment.ExpandEnvironmentVariables(raw.Trim().Trim('"'));if(!Path.IsPathRooted(d))continue;string f=Path.Combine(d,name);if(File.Exists(f))return Path.GetFullPath(f);}catch{}}return null;}
-    void RefreshTools(){
-        if(running==null&&batch==null){ytdlp=FindTool("yt-dlp.exe"); ffmpeg=FindTool("ffmpeg.exe"); deno=FindTool("deno.exe");}
-        start.Enabled=running==null&&!localCheckPending&&toolsHealthy&&ytdlp!=null&&ffmpeg!=null&&deno!=null;
-        if(running==null&&localCheckPending){state.Text="Checking required tools…";detail.Text="You can paste links and choose settings in the meantime.";}
-        else if(running==null&&!start.Enabled){state.Text="Required tools are missing or unusable";detail.Text="Open Settings > General > Manage dependencies to install or repair them.";}
-        else if(running==null&&(state.Text=="Required tools are missing or unusable"||state.Text=="Checking required tools…")){state.Text="Ready to download";detail.Text="";}
-    }
     void PostCheck(Action action){try{if(!IsDisposed&&!Disposing)BeginInvoke(action);}catch(InvalidOperationException){}}
-    void StartBackgroundCheck(){
-        if(dependencyScanRunning)return;
-        dependencyScanRunning=true;localCheckPending=true;dependencyStatus="Checking dependencies…";RefreshTools();
-        ToolWindow.BackgroundCheck(ready=>PostCheck(()=>{toolsHealthy=ready;localCheckPending=false;dependencyStatus=ready?"Tools ready; checking updates…":"Required tools need attention; checking updates…";RefreshTools();}),
-            (status,updates,key)=>PostCheck(()=>{dependencyScanRunning=false;dependencyStatus=status;pendingDependencyUpdates=updates;pendingUpdateKey=key;RefreshTools();}));
+    bool CanDownload {get{return !dependencies.LocalPending&&!dependencies.Changing&&dependencies.Downloader!=null&&dependencies.FFmpeg!=null;}}
+    void RefreshTools(){
+        if(running!=null||batch!=null)return;
+        start.Enabled=CanDownload;
+        if(dependencies.LocalPending){
+            state.Text="Checking required tools…";detail.Text="You can paste links and choose settings in the meantime.";
+        }else if(!start.Enabled){
+            state.Text=dependencies.Changing?"Updating tools…":"Required tools need attention";
+            detail.Text=dependencies.Changing?"":("Check "+(dependencies.Downloader==null?"yt-dlp":"FFmpeg and FFprobe")+" in Settings > Dependencies.");
+        }else if(state.Text=="Required tools need attention"||state.Text=="Checking required tools…"||state.Text=="Updating tools…"){
+            state.Text="Ready to download";detail.Text="";
+        }
     }
     void NotifyDependencyUpdates(){
-        if(dialogOpen||running!=null||batch!=null||dependencyScanRunning||pendingDependencyUpdates<=0||String.IsNullOrEmpty(pendingUpdateKey)||pendingUpdateKey==notifiedUpdateKey||Form.ActiveForm!=this)return;
-        notifiedUpdateKey=pendingUpdateKey;dialogOpen=true;
+        if(dialogOpen||running!=null||batch!=null||dependencies.Checking||dependencies.UpdateCount<=0||String.IsNullOrEmpty(dependencies.UpdateKey)||dependencies.UpdateKey==notifiedUpdateKey||Form.ActiveForm!=this)return;
+        notifiedUpdateKey=dependencies.UpdateKey;dialogOpen=true;
         try{using(var notice=new Form{Text="Linkdrop — Dependency updates",Font=Font,ClientSize=new Size(420,170),FormBorderStyle=FormBorderStyle.FixedDialog,StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false}){
             var panel=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(20),ColumnCount=1,RowCount=3};panel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));panel.RowStyles.Add(new RowStyle(SizeType.Absolute,30));panel.RowStyles.Add(new RowStyle(SizeType.Percent,100));panel.RowStyles.Add(new RowStyle(SizeType.Absolute,40));notice.Controls.Add(panel);
-            panel.Controls.Add(LabelOf("Dependency updates available",14,true),0,0);var text=LabelOf(pendingDependencyUpdates+" dependency update(s) available. Open the manager to review and install them.",10,false);text.AutoEllipsis=false;panel.Controls.Add(text,0,1);
+            panel.Controls.Add(LabelOf("Dependency updates available",14,true),0,0);var text=LabelOf(dependencies.UpdateCount+" dependency update(s) available. Open the manager to review and install them.",10,false);text.AutoEllipsis=false;panel.Controls.Add(text,0,1);
             var open=new RoundedButton{DialogResult=DialogResult.OK};StyleButton(open,"Review updates",true);var later=new RoundedButton{DialogResult=DialogResult.Cancel};StyleButton(later,"Later",false);panel.Controls.Add(Line(open,later,100),0,2);notice.AcceptButton=open;notice.CancelButton=later;UiTheme.Apply(notice);
-            if(notice.ShowDialog(this)==DialogResult.OK)ManageTools(this);
+            if(notice.ShowDialog(this)==DialogResult.OK)ShowSettings(1);
         }}finally{dialogOpen=false;}
     }
-    void ManageTools(IWin32Window owner){
-        if(running!=null||batch!=null||dependencyScanRunning)return;
-        using(var d=new ToolWindow(false)){d.ShowDialog(owner);if(d.AllUsable.HasValue)toolsHealthy=d.AllUsable.Value;}
-        StartBackgroundCheck();
+    static TableLayoutPanel StackSections(params Control[] sections){
+        var layout=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=1,RowCount=sections.Length,Margin=Padding.Empty};
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        for(int i=0;i<sections.Length;i++){
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            sections[i].Margin=Padding.Empty;
+            layout.Controls.Add(sections[i],0,i);
+        }
+        return layout;
     }
-    void ShowSettings(){
+    Label SectionTitle(string text,bool divider){
+        var title=LabelOf(text,12,true);title.AutoSize=true;title.Padding=new Padding(0,divider?16:4,0,8);
+        if(divider)title.Paint+=(a,b)=>{using(var pen=new Pen(UiTheme.Track))b.Graphics.DrawLine(pen,0,5,title.Width,5);};
+        return title;
+    }
+    TableLayoutPanel SettingRow(string heading,string description,Control control){
+        var label=LabelOf(description,10,false);label.AutoSize=true;label.AutoEllipsis=false;UiTheme.Role(label,"muted");
+        var name=LabelOf(heading,10,true);name.AutoSize=true;
+        var left=StackSections(name,label);left.Margin=new Padding(0,6,16,12);
+        var row=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=2,RowCount=1};
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,60));row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,40));
+        row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        control.Dock=DockStyle.None;control.Anchor=AnchorStyles.Left|AnchorStyles.Right;control.Margin=Padding.Empty;
+        row.Controls.Add(left,0,0);row.Controls.Add(control,1,0);return row;
+    }
+    void ShowSettings(int initialTab=0){
         using(var d=new Form {Text="Linkdrop — Settings",Font=Font,ClientSize=new Size(680,650),FormBorderStyle=FormBorderStyle.FixedDialog,StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false,BackColor=BackColor,AutoScaleMode=AutoScaleMode.Font}){
             var dialogIcon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);d.Icon=dialogIcon;d.Disposed+=(a,b)=>{if(dialogIcon!=null)dialogIcon.Dispose();};
             var shell=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(22,16,22,18),ColumnCount=1,RowCount=3};
             shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));shell.RowStyles.Add(new RowStyle(SizeType.Absolute,42));shell.RowStyles.Add(new RowStyle(SizeType.Percent,100));shell.RowStyles.Add(new RowStyle(SizeType.Absolute,54));d.Controls.Add(shell);
             var strip=new TableLayoutPanel{Dock=DockStyle.Fill,Margin=Padding.Empty,ColumnCount=3,RowCount=1};
-            strip.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,110));strip.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,148));strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));strip.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-            var generalTab=new SectionButton("General");var signTab=new SectionButton("YouTube sign-in");var advancedTab=new SectionButton("Advanced");
-            strip.Controls.Add(generalTab,0,0);strip.Controls.Add(signTab,1,0);strip.Controls.Add(advancedTab,2,0);
+            for(int i=0;i<3;i++)strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/3));
+            strip.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            var generalTab=new SectionButton("Preferences");var depTab=new SectionButton("Dependencies");var aboutTab=new SectionButton("About");
+            strip.Controls.Add(generalTab,0,0);strip.Controls.Add(depTab,1,0);strip.Controls.Add(aboutTab,2,0);
             strip.Paint+=(a,b)=>{using(var pen=new Pen(UiTheme.Track))b.Graphics.DrawLine(pen,0,strip.Height-1,strip.Width,strip.Height-1);};shell.Controls.Add(strip,0,0);
             var pages=new Panel{Dock=DockStyle.Fill,Margin=new Padding(0,10,0,8),BorderStyle=BorderStyle.None};shell.Controls.Add(pages,0,1);
-            var sign=new Panel{Dock=DockStyle.Fill,AutoScroll=true,BorderStyle=BorderStyle.None};var tech=new Panel{Dock=DockStyle.Fill,AutoScroll=true,BorderStyle=BorderStyle.None};pages.Controls.Add(tech);pages.Controls.Add(sign);
-            var general=new Panel{Dock=DockStyle.Fill,AutoScroll=true};pages.Controls.Add(general);
-            Action<int> showSection=delegate(int selected){general.Visible=selected==0;sign.Visible=selected==1;tech.Visible=selected==2;generalTab.Active=selected==0;signTab.Active=selected==1;advancedTab.Active=selected==2;};
-            generalTab.Click+=(a,b)=>showSection(0);signTab.Click+=(a,b)=>showSection(1);advancedTab.Click+=(a,b)=>showSection(2);showSection(0);
-            // Settings list: description on the left, its control on the right.
-            var gt=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=3,RowCount=3,Margin=Padding.Empty,GrowStyle=TableLayoutPanelGrowStyle.FixedSize};
-            gt.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,60));gt.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,24));gt.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,40));
-            for(int i=0;i<3;i++)gt.RowStyles.Add(new RowStyle(SizeType.Absolute,80));general.Controls.Add(gt);
-            var settingColumns=new TableLayoutPanel[3];var settingDescriptions=new Label[3];
-            Action<int,string,Label,Control> addSetting=delegate(int row,string heading,Label description,Control control){
-                var textColumn=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=new Padding(0,8,0,8),TabStop=false};
-                textColumn.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-                textColumn.RowStyles.Add(new RowStyle(SizeType.Absolute,24));textColumn.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-                textColumn.Controls.Add(LabelOf(heading,10,true),0,0);
-                description.AutoEllipsis=false;description.TextAlign=ContentAlignment.TopLeft;UiTheme.Role(description,"muted");textColumn.Controls.Add(description,0,1);
-                gt.Controls.Add(textColumn,0,row);settingColumns[row]=textColumn;settingDescriptions[row]=description;
-                // Fixed-height control, vertically centred however tall the row grows.
-                control.Dock=DockStyle.None;control.Anchor=AnchorStyles.Left|AnchorStyles.Right;control.Margin=Padding.Empty;
-                control.TabIndex=row;
-                gt.Controls.Add(control,2,row);
+            var general=new Panel{Dock=DockStyle.Fill,AutoScroll=true};
+            var about=new Panel{Dock=DockStyle.Fill,AutoScroll=true};
+            pages.Controls.Add(general);pages.Controls.Add(about);pages.Controls.Add(dependencies);
+            Action<int> showSection=delegate(int selected){
+                general.Visible=generalTab.Active=selected==0;
+                dependencies.Visible=depTab.Active=selected==1;
+                about.Visible=aboutTab.Active=selected==2;
             };
+            generalTab.Click+=(a,b)=>showSection(0);depTab.Click+=(a,b)=>showSection(1);aboutTab.Click+=(a,b)=>showSection(2);
+            showSection(initialTab);
+            d.FormClosing+=(a,b)=>{if(dependencies.Changing){b.Cancel=true;showSection(1);}};
             var theme=new RoundedCombo{AccessibleName="Appearance"};SetupCombo(theme,new[]{"System","Light","Dark"});theme.SelectedIndex=(int)UiTheme.Mode;
-            addSetting(0,"Appearance",LabelOf("Choose the colour theme.",10,false),theme);
-            var depStatus=LabelOf(dependencyStatus,10,false);
-            var manage=new RoundedButton();StyleButton(manage,"Manage dependencies…",false);manage.Height=36;
-            addSetting(1,"Dependencies",depStatus,manage);
-            var release=LabelOf(AppVersion+" — Windows preview",10,false);
             var releases=new RoundedButton();StyleButton(releases,"View GitHub releases…",false);releases.Height=36;
-            addSetting(2,"Linkdrop updates",release,releases);
-            // Rows start at their autoscaled 80px and grow when a description wraps
-            // past it (long dependency status, large text), so nothing is clipped.
-            float[] settingBase=null;
-            Action fitSettings=delegate{
-                if(settingBase==null)return;
-                bool resized=false;
-                for(int r=0;r<3;r++){
-                    Label desc=settingDescriptions[r];if(desc.Width<=0)continue;
-                    int textHeight=TextRenderer.MeasureText(desc.Text,desc.Font,new Size(desc.Width,int.MaxValue),TextFormatFlags.WordBreak|TextFormatFlags.TextBoxControl).Height;
-                    float needed=Math.Max(settingBase[r],settingColumns[r].Margin.Vertical+settingColumns[r].RowStyles[0].Height+textHeight+4);
-                    if(gt.RowStyles[r].Height!=needed){gt.RowStyles[r].Height=needed;resized=true;}
-                }
-                if(resized)gt.PerformLayout();
-            };
-            d.Shown+=(a,b)=>{settingBase=new float[3];for(int r=0;r<3;r++)settingBase[r]=gt.RowStyles[r].Height;fitSettings();};
-            foreach(Label desc in settingDescriptions){desc.SizeChanged+=(a,b)=>fitSettings();desc.TextChanged+=(a,b)=>fitSettings();}
+            about.Controls.Add(StackSections(SectionTitle("Linkdrop "+AppVersion+"  ·  Windows preview",false),
+                SettingRow("Linkdrop updates","Check GitHub for newer versions.",releases),
+                SectionTitle("Licence",true),new Label{Text="GNU General Public License v3.0 or later",AutoSize=true}));
             releases.Click+=(a,b)=>{try{using(var launched=Process.Start(new ProcessStartInfo("https://github.com/divemost/divemost-linkdrop/releases"){UseShellExecute=true})){} }catch{MessageBox.Show(d,"Could not open GitHub releases.");}};
-            // Live status while the background check completes; dialog timer is owned by this form.
-            var depTimer=new Timer{Interval=500};depTimer.Tick+=(a,b)=>{depStatus.Text=dependencyStatus;manage.Enabled=!dependencyScanRunning&&running==null&&batch==null;};depTimer.Start();d.Disposed+=(a,b)=>depTimer.Dispose();manage.Enabled=!dependencyScanRunning;
-            manage.Click+=(a,b)=>ManageTools(d);
-            var t=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Padding=new Padding(0,4,0,4),ColumnCount=1,RowCount=11};
+            var t=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Padding=new Padding(0,4,0,4),ColumnCount=1,RowCount=12};
             t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            foreach(int h in new[]{48,24,40,24,40,24,40,60,78,40,40})t.RowStyles.Add(new RowStyle(SizeType.Absolute,h));
-            sign.Controls.Add(t);
+            foreach(int h in new[]{48,24,40,24,40,24,40,60,78,40,32,42})t.RowStyles.Add(new RowStyle(SizeType.Absolute,h));
+
             var intro=LabelOf("Linkdrop tries every download without signing in first. Save a sign-in method for videos that require an account.",10,false);intro.AutoEllipsis=false;t.Controls.Add(intro,0,0);
             t.Controls.Add(LabelOf("How would you like to connect?",10,true),0,1);
             var method=new RoundedCombo{AccessibleName="Sign-in method"};SetupCombo(method,new[]{"No sign-in fallback","Use an exported cookie file","Use my browser"});t.Controls.Add(method,0,2);
@@ -360,8 +335,12 @@ sealed class MainWindow : Form {
             var note=LabelOf("",9,false);note.AutoEllipsis=false;t.Controls.Add(note,0,8);
             var help=new RoundedButton();StyleButton(help,"How to export cookies",false);help.Click+=(a,b)=>ShowCookieHelp(d);
             t.Controls.Add(help,0,9);
-            var test=new RoundedButton();StyleButton(test,"Save and test connection",false);t.Controls.Add(test,0,10);
-            var at=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Padding=new Padding(0,4,0,4),ColumnCount=1,RowCount=11};at.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));foreach(int h in new[]{42,24,40,34,34,24,40,24,40,68,40})at.RowStyles.Add(new RowStyle(SizeType.Absolute,h));tech.Controls.Add(at);
+            string first=FirstVideoLink(url.Text)??"";
+            var testLink=new TextBox{AccessibleName="Direct YouTube video link",Text=first};
+            var testHint=LabelOf("",10,false);UiTheme.Role(testHint,"muted");
+            var test=new RoundedButton();StyleButton(test,"Save and test access",false);
+            t.Controls.Add(testHint,0,10);t.Controls.Add(Line(new RoundedField(testLink),test,190),0,11);
+            var at=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Padding=new Padding(0,4,0,4),ColumnCount=1,RowCount=12};at.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));foreach(int h in new[]{42,24,40,34,34,24,40,24,40,68,32,42})at.RowStyles.Add(new RowStyle(SizeType.Absolute,h));
             var explanation=LabelOf("Leave these settings unchanged unless a download fails and you need to troubleshoot.",10,false);explanation.AutoEllipsis=false;at.Controls.Add(explanation,0,0);
             at.Controls.Add(LabelOf("Player client",10,true),0,1);
             var c=new RoundedCombo();SetupCombo(c,ClientLabels);c.SelectedIndex=Math.Max(0,Array.IndexOf(ClientIds,selectedClient));at.Controls.Add(c,0,2);
@@ -372,10 +351,15 @@ sealed class MainWindow : Form {
             at.Controls.Add(LabelOf("Audio codec (source)",10,true),0,7);
             var ac=new RoundedCombo();SetupCombo(ac,new[]{"Automatic","AAC","Opus"});ac.SelectedIndex=audioCodec;at.Controls.Add(ac,0,8);
             var codecHelp=LabelOf("Source codecs are strict choices. Choose MKV for VP9 / Opus video downloads. Audio-only downloads may convert to the chosen output format; select Original audio to avoid conversion.",9,false);codecHelp.AutoEllipsis=false;at.Controls.Add(codecHelp,0,9);
-            var inspectHere=new RoundedButton();StyleButton(inspectHere,"Inspect available formats",false);at.Controls.Add(inspectHere,0,10);
+            var formatLink=new TextBox{AccessibleName="Video link for format inspection",Text=first};
+            var formatHint=LabelOf("",10,false);UiTheme.Role(formatHint,"muted");
+            var inspectHere=new RoundedButton();StyleButton(inspectHere,"List available formats",false);
+            at.Controls.Add(formatHint,0,10);at.Controls.Add(Line(new RoundedField(formatLink),inspectHere,190),0,11);
+            general.Controls.Add(StackSections(SectionTitle("General",false),SettingRow("Appearance","Choose the colour theme.",theme),
+                SectionTitle("Cookies && sign-in",true),t,SectionTitle("Advanced",true),at));
             var ok=new RoundedButton();StyleButton(ok,"Save",true);var back=new RoundedButton{DialogResult=DialogResult.Cancel};StyleButton(back,"Cancel",false);var dialogActions=Line(ok,back,108);dialogActions.Padding=new Padding(0,9,0,0);dialogActions.Paint+=(a,b)=>{using(var pen=new Pen(UiTheme.Track))b.Graphics.DrawLine(pen,0,0,dialogActions.Width,0);};shell.Controls.Add(dialogActions,0,2);d.AcceptButton=ok;d.CancelButton=back;
             foreach(var combo in new[]{method,browser,profile,c,vc,ac})combo.Margin=new Padding(0,3,0,3);
-            foreach(var button in new[]{help,test,inspectHere})button.Margin=new Padding(0,3,0,3);
+            help.Margin=new Padding(0,3,0,3);
             pick.Margin=new Padding(8,3,0,3);profile.Margin=new Padding(0,3,0,3);
             pick.Dock=DockStyle.None;pick.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
             Action alignProfile=delegate{int h=profile.Height;if(h<12)h=profile.PreferredHeight;if(h>0&&pick.Height!=h)pick.Height=h;};
@@ -389,10 +373,29 @@ sealed class MainWindow : Form {
             Action populate=delegate{profile.Items.Clear();var k=browser.SelectedItem as BrowserKind;if(k==null)return;foreach(string path in k.Profiles())profile.Items.Add(new BrowserProfile(path));if(profile.Items.Count>0)profile.SelectedIndex=0;};
             populate();
             if(pref.Length==2){var k=browser.SelectedItem as BrowserKind;if(k!=null&&k.Name==pref[0]&&k.HasStore(pref[1])){int found=-1;for(int i=0;i<profile.Items.Count;i++)if(String.Equals(((BrowserProfile)profile.Items[i]).PathValue,pref[1],StringComparison.OrdinalIgnoreCase))found=i;if(found<0)found=profile.Items.Add(new BrowserProfile(pref[1]));profile.SelectedIndex=found;}}
+            Action checks=delegate{
+                string issue=dependencies.Changing?"Wait for the current tool change to finish.":dependencies.LocalPending?"Checking yt-dlp…":dependencies.Downloader==null?"Check yt-dlp on the Dependencies tab.":null;
+                bool selected=method.SelectedIndex==2?profile.SelectedItem!=null:method.SelectedIndex==1&&chosen!=null;
+                string testIssue=issue??(!selected?"Choose a profile or cookie file to test access.":!IsYouTubeVideo(CheckLink(testLink.Text))?"Enter a direct YouTube video link to test access.":null);
+                string formatIssue=issue??(CheckLink(formatLink.Text)==null?"Enter one video link to list available formats.":null);
+                test.Enabled=testIssue==null;inspectHere.Enabled=formatIssue==null;
+                testHint.Text=testIssue??"Test access with the selected sign-in without downloading the video.";
+                formatHint.Text=formatIssue??"List formats anonymously using saved settings. No download.";
+                ok.Enabled=back.Enabled=!dependencies.Changing;
+            };
+            testLink.TextChanged+=(a,b)=>checks();formatLink.TextChanged+=(a,b)=>checks();
+            float signScale=1;
             Action refresh=delegate{
                 bool useBrowser=method.SelectedIndex==2,useFile=method.SelectedIndex==1;
                 browser.Visible=browserLabel.Visible=useBrowser;browser.Enabled=kinds.Length>0;profileLabel.Visible=profileRow.Visible=useBrowser||useFile;v.Enabled=true;
-                t.RowStyles[3].Height=useBrowser?24:0;t.RowStyles[4].Height=useBrowser?40:0;t.RowStyles[5].Height=useBrowser||useFile?24:0;t.RowStyles[8].Height=useBrowser?78:60;t.RowStyles[6].Height=useBrowser||useFile?40:0;t.RowStyles[9].Height=40;help.Visible=true;pick.Enabled=useFile||browser.SelectedItem!=null;test.Enabled=!useBrowser||browser.SelectedItem!=null;
+                // Collapsed fields must not remain in the tab order.
+                bool signIn=useBrowser||useFile;
+                int[] heights={useBrowser?24:0,useBrowser?40:0,signIn?24:0,signIn?40:0,signIn?62:0,
+                    useBrowser?84:useFile?62:0,useFile?40:0,signIn?32:0,signIn?42:0};
+                for(int i=0;i<heights.Length;i++)t.RowStyles[i+3].Height=heights[i]*signScale;
+                help.Visible=useFile;pick.Enabled=useFile||browser.SelectedItem!=null;
+                validation.Visible=note.Visible=testHint.Visible=test.Parent.Visible=signIn;
+                checks();
                 profileLabel.Text=useFile?"Cookie file":"Browser profile";pick.Text=useFile?"Choose file...":"Browse...";
                 if(useFile){if(profileRow.Controls.Contains(profile))profileRow.Controls.Remove(profile);if(!profileRow.Controls.Contains(fileLabel))profileRow.Controls.Add(fileLabel,0,0);}
                 else{if(profileRow.Controls.Contains(fileLabel))profileRow.Controls.Remove(fileLabel);if(!profileRow.Controls.Contains(profile)){profileRow.Controls.Add(profile,0,0);UiTheme.ApplyControl(profile);}}
@@ -418,11 +421,15 @@ sealed class MainWindow : Form {
                 selectedClient=ClientIds[c.SelectedIndex];autoFallback=f.Checked;cookieFile=method.SelectedIndex==1?chosen:null;browserSpec=spec;savedBrowserName=spec==null?null:saveMethod;diagnostics=v.Checked;videoCodec=vc.SelectedIndex;audioCodec=ac.SelectedIndex;return true;
             };
             ok.Click+=(a,b)=>{if(commit())d.DialogResult=DialogResult.OK;};
-            test.Click+=(a,b)=>{if(!IsYouTubeVideo(FirstVideoLink(url.Text))){MessageBox.Show(d,"The first link must be a direct YouTube video before testing YouTube sign-in.","Test access",MessageBoxButtons.OK,MessageBoxIcon.Information);return;}if(!toolsHealthy||localCheckPending){MessageBox.Show(d,"Required tools are not ready. Check dependencies first.");return;}if(method.SelectedIndex==0){MessageBox.Show(d,"Choose a sign-in method before testing the connection.");return;}if(commit()){doTest=true;d.DialogResult=DialogResult.OK;}};
-            inspectHere.Click+=(a,b)=>{if(FirstVideoLink(url.Text)==null){MessageBox.Show(d,"Paste valid media links in the main window first. Formats are inspected for the first link.");return;}if(!toolsHealthy||localCheckPending){MessageBox.Show(d,"Required tools are not ready.");return;}if(commit()){doInspect=true;d.DialogResult=DialogResult.OK;}};
+            string checkUrl=null;
+            test.Click+=(a,b)=>{if(test.Enabled&&commit()){checkUrl=CheckLink(testLink.Text);doTest=true;d.DialogResult=DialogResult.OK;}};
+            inspectHere.Click+=(a,b)=>{if(inspectHere.Enabled){checkUrl=CheckLink(formatLink.Text);doInspect=true;d.DialogResult=DialogResult.OK;}};
             method.SelectedIndex=browserSpec!=null?2:cookieFile!=null?1:0;refresh();UiTheme.Apply(d);
-            d.Load+=(a,b)=>{var work=Screen.FromControl(this).WorkingArea;int w=Math.Min(d.Width,Math.Max(1,work.Width-24));int h=Math.Min(d.Height,Math.Max(1,work.Height-24));if(d.Width!=w||d.Height!=h)d.Size=new Size(w,h);};
-            if(d.ShowDialog(this)==DialogResult.OK){RefreshTools();if(doTest)StartOperation(true,true);else if(doInspect)StartOperation(true);}
+            d.Load+=(a,b)=>{signScale=t.RowStyles[0].Height/48f;refresh();var work=Screen.FromControl(this).WorkingArea;int w=Math.Min(d.Width,Math.Max(1,work.Width-24));int h=Math.Min(d.Height,Math.Max(1,work.Height-24));if(d.Width!=w||d.Height!=h)d.Size=new Size(w,h);};
+            dependencies.Changed+=checks;
+            try{d.ShowDialog(this);}
+            finally{dependencies.Changed-=checks;dependencies.Visible=false;pages.Controls.Remove(dependencies);}
+            if(d.DialogResult==DialogResult.OK&&(doTest||doInspect))StartOperation(true,doTest,checkUrl);
         }
     }
     void ShowCookieHelp(IWin32Window owner){
@@ -449,7 +456,7 @@ sealed class MainWindow : Form {
                 section("3. Sign into YouTube","Close other private windows. Open a new private window and sign into your own YouTube account. Make sure the intended video plays and complete any required verification.");
                 section("4. Export the cookie file","In the same tab, visit https://www.youtube.com/robots.txt. Open the extension and export only youtube.com cookies in Netscape (cookies.txt) format. Save the file in a private folder.");
                 section("5. Close the private window","Close the window without signing out. Do not reuse the exported browser session.");
-                section("6. Import the file into Linkdrop","Open Settings (gear), choose YouTube sign-in and Use an exported cookie file, select the file and check the validation message. Click Save or Save and test connection. The file location is remembered; normal downloads use it only if YouTube asks for sign-in.");
+                section("6. Import the file into Linkdrop","Open Settings (gear), choose Cookies and sign-in and Use an exported cookie file, select the file and check the validation message. Click Save or Save and test access. The file location is remembered; normal downloads use it only if YouTube asks for sign-in.");
                 section("If something goes wrong","An empty file usually means the extension lacks private-window or site access. If YouTube rejects the session, verify that the video plays and export a fresh file. There is no fixed renewal schedule.");
                 section("Keep your account safe","Cookie files can grant access to your account. Never share them, upload them to chat or include them with Linkdrop.exe. Each user must export their own file. Linkdrop cannot verify account age or guarantee that YouTube will accept a session.");
             }
@@ -486,7 +493,9 @@ sealed class MainWindow : Form {
     }
     // Quote each argument per Windows CommandLineToArgvW rules, never use a shell.
     internal static string Quote(string s){var b=new StringBuilder("\"");int slash=0;foreach(char c in s){if(c=='\\'){slash++;continue;}if(c=='"'){b.Append('\\',slash*2+1);b.Append('"');}else{b.Append('\\',slash);b.Append(c);}slash=0;}b.Append('\\',slash*2);b.Append('"');return b.ToString();}
-    List<string> Args(string link,string target){var a=new List<string>{"--ignore-config","--no-cookies","--no-cookies-from-browser","--no-playlist","--playlist-items","1","--abort-on-error","--no-overwrites","--windows-filenames","--newline","--progress","--color","never","--no-plugin-dirs","--no-remote-components","--ffmpeg-location",Path.GetDirectoryName(ffmpeg),"--no-js-runtimes","--js-runtimes","deno:"+deno,"-P",target,"-o","%(title).150B ["+(IsYouTubeVideo(link)?"":"%(extractor_key)s-")+"%(id)s] ["+(mode.SelectedIndex==2?"audio":mode.SelectedIndex==1?"video-only":"video")+"-"+format.Text.ToLowerInvariant()+"-"+quality.Text.Split(' ')[0]+CodecSuffix()+"].%(ext)s","--progress-template","download:LINKDROP:%(progress._percent_str)s | %(progress._speed_str)s | ETA %(progress._eta_str)s"};
+    List<string> Args(string link,string target){var a=new List<string>{"--ignore-config","--no-cookies","--no-cookies-from-browser","--no-playlist","--playlist-items","1","--abort-on-error","--no-overwrites","--windows-filenames","--newline","--progress","--color","never","--no-plugin-dirs","--no-remote-components","--no-js-runtimes"};
+        if(dependencies.Runtime!=null)a.AddRange(new[]{"--js-runtimes",dependencies.Runtime});
+        if(!inspecting)a.AddRange(new[]{"--ffmpeg-location",Path.GetDirectoryName(dependencies.FFmpeg),"-P",target,"-o","%(title).150B ["+(IsYouTubeVideo(link)?"":"%(extractor_key)s-")+"%(id)s] ["+(mode.SelectedIndex==2?"audio":mode.SelectedIndex==1?"video-only":"video")+"-"+format.Text.ToLowerInvariant()+"-"+quality.Text.Split(' ')[0]+CodecSuffix()+"].%(ext)s","--progress-template","download:LINKDROP:%(progress._percent_str)s | %(progress._speed_str)s | ETA %(progress._eta_str)s"});
         if(IsYouTubeVideo(link)&&activeAuth&&cookieCopy!=null){a.Remove("--no-cookies");a.AddRange(new[]{"--cookies",cookieCopy});}
         if(IsYouTubeVideo(link)&&activeClient!="default")a.AddRange(new[]{"--extractor-args","youtube:player_client="+activeClient});
         if(IsYouTubeVideo(link)&&activeAuth&&browserSpec!=null){a.Remove("--no-cookies-from-browser");a.AddRange(new[]{"--cookies-from-browser",browserSpec});}
@@ -509,20 +518,24 @@ sealed class MainWindow : Form {
         a.Add("--");a.Add(link);return a;
     }
     string CodecSuffix(){return (mode.SelectedIndex!=2&&videoCodec!=0?"-"+new[]{"","h264","vp9","av1"}[videoCodec]:"")+(mode.SelectedIndex!=1&&audioCodec!=0?"-source-"+new[]{"","aac","opus"}[audioCodec]:"");}
-    void Busy(bool busy){foreach(Control c in new Control[]{url,folder,mode,format,quality,browse,paste,settingsButton})c.Enabled=!busy;cancel.Enabled=busy;start.Enabled=!busy&&!localCheckPending&&toolsHealthy&&ytdlp!=null&&ffmpeg!=null&&deno!=null;}
+    void Busy(bool busy){foreach(Control c in new Control[]{url,folder,mode,format,quality,browse,paste,settingsButton})c.Enabled=!busy;cancel.Enabled=busy;start.Enabled=!busy&&CanDownload;}
     void CleanupCookie(){if(cookieCopy!=null){try{PrivateCookieStorage.Delete(cookieCopy);cookieCopy=null;}catch(Exception){Append("Could not remove the temporary cookie copy. Check the Linkdrop application data folder.");}}}
+    internal static string CheckLink(string input){
+        string[] links;string error;
+        return DownloadBatch.TryParse(input,VideoLink,out links,out error)&&links.Length==1?links[0]:null;
+    }
     static string FirstVideoLink(string input){string[] links;string error;return DownloadBatch.TryParse(input,VideoLink,out links,out error)?links[0]:null;}
     string ItemState(string text){return batch!=null&&batch.Total>1?"Video "+batch.Number+" of "+batch.Total+" — "+text:text;}
-    void StartOperation(bool list,bool testAuth=false){
-        if(running!=null)return;RefreshTools();if(!start.Enabled)return;
-        string[] links;string parseError;if(!DownloadBatch.TryParse(url.Text,VideoLink,out links,out parseError)){state.Text="Invalid video links";detail.Text=parseError;url.Focus();return;}
-        if(testAuth&&!IsYouTubeVideo(links[0])){state.Text="YouTube link required";detail.Text="Sign-in tests are limited to direct YouTube videos.";return;}
+    void StartOperation(bool list,bool testAuth=false,string checkUrl=null){
+        if(running!=null||dependencies.LocalPending||dependencies.Changing||dependencies.Downloader==null||(!list&&!CanDownload))return;
+        string[] links;string parseError;if(!DownloadBatch.TryParse(list?checkUrl:url.Text,VideoLink,out links,out parseError)){state.Text="Invalid video links";detail.Text=parseError;url.Focus();return;}
+        if(testAuth&&(!Authenticated||!IsYouTubeVideo(links[0]))){state.Text="YouTube link required";detail.Text="Sign-in tests are limited to direct YouTube videos.";return;}
         try{
-            string dest=folder.Text.Trim();if(!Path.IsPathRooted(dest))throw new IOException("Select an absolute download folder.");dest=Path.GetFullPath(dest);if(!list)Directory.CreateDirectory(dest);
-            if(!list&&format.Text=="MP4"&&mode.SelectedIndex!=2&&(videoCodec==2||(mode.SelectedIndex==0&&audioCodec==2)))throw new IOException("Choose MKV for VP9 or Opus, or change the source codecs under Settings > Advanced.");
+            string dest=folder.Text.Trim();if(!list){if(!Path.IsPathRooted(dest))throw new IOException("Select an absolute download folder.");dest=Path.GetFullPath(dest);Directory.CreateDirectory(dest);}
+            if(!list&&format.Text=="MP4"&&mode.SelectedIndex!=2&&(videoCodec==2||(mode.SelectedIndex==0&&audioCodec==2)))throw new IOException("Choose MKV for VP9 or Opus, or change the source codecs under Settings > Preferences > Advanced.");
             log.Clear();cancelled=false;inspecting=list;testingAuth=testAuth;activeLink=links[0];activeTarget=dest;activeAuth=testAuth&&IsYouTubeVideo(activeLink)&&Authenticated;
             batch=list?null:new DownloadBatch(links);
-            if(list&&links.Length>1)Append("Multiple links supplied; inspecting/testing the first video only.");
+            if(!list&&dependencies.Runtime==null&&IsYouTubeVideo(activeLink))Append("Some YouTube videos need Deno or Node.js. See Settings > Dependencies.");
             if(batch!=null&&batch.Total>1)Append("Queued "+batch.Total+" unique videos. Downloading sequentially with the same settings.");
             if(list)SetDetails(true);
             progress.Value=0;deferredExit=null;closeAfterOperation=false;
@@ -554,19 +567,19 @@ sealed class MainWindow : Form {
     }
     void QueueClients(){clients.Clear();if(!IsYouTubeVideo(activeLink)){clients.Enqueue("default");return;}clients.Enqueue(activeAuth?"default":selectedClient);
         // Authenticated attempts use yt-dlp's automatic client selection.
-        if(!activeAuth&&autoFallback&&!testingAuth)foreach(string c in new[]{"default","android_vr","web_embedded","mweb"})if(c!=selectedClient)clients.Enqueue(c);
+        if(!activeAuth&&autoFallback&&!inspecting)foreach(string c in new[]{"default","android_vr","web_embedded","mweb"})if(c!=selectedClient)clients.Enqueue(c);
     }
     void PrepareAuthentication(){
         if(!IsYouTubeVideo(activeLink))throw new InvalidOperationException("Saved sign-in is only available for direct YouTube videos.");
-        if(browserSpec!=null){string path=browserSpec.Substring("firefox:".Length);if(!File.Exists(Path.Combine(path,"cookies.sqlite")))throw new IOException("Saved browser profile is unavailable. Select it again in Settings > YouTube sign-in.");}
-        if(cookieFile!=null){CookieFile report;try{report=CookieFile.Read(cookieFile);}catch{throw new IOException("Saved cookie file is missing or unreadable. Select a fresh export in Settings > YouTube sign-in.");}if(!report.Usable)throw new IOException(report.Summary);cookieCopy=PrivateCookieStorage.Create(report);Append("Cookie validation: "+report.Summary.Replace("\n"," "));}
+        if(browserSpec!=null){string path=browserSpec.Substring("firefox:".Length);if(!File.Exists(Path.Combine(path,"cookies.sqlite")))throw new IOException("Saved browser profile is unavailable. Select it again in Settings > Preferences > Cookies and sign-in.");}
+        if(cookieFile!=null){CookieFile report;try{report=CookieFile.Read(cookieFile);}catch{throw new IOException("Saved cookie file is missing or unreadable. Select a fresh export in Settings > Preferences > Cookies and sign-in.");}if(!report.Usable)throw new IOException(report.Summary);cookieCopy=PrivateCookieStorage.Create(report);Append("Cookie validation: "+report.Summary.Replace("\n"," "));}
     }
     void FailStart(Exception ex){outputTimer.Stop();operationOutput=null;running=null;CleanupCookie();if(batch!=null&&batch.Total>1){StopBatch("Could not start operation: "+ex.Message);return;}batch=null;Busy(false);progress.Style=ProgressBarStyle.Blocks;state.Text="Could not start operation";detail.Text=ex.Message;Append(ex.Message);SetDetails(true);}
     void LaunchAttempt(){
         activeClient=clients.Dequeue();var buffer=new OperationOutput();operationOutput=buffer;
         Append("--- "+(activeAuth?"Saved sign-in":"No sign-in")+" | Client: "+activeClient+" | "+(testingAuth?"Test access":inspecting?"List formats":"Download")+" ---");
         var args=Args(activeLink,activeTarget);var p=new Process();
-        p.StartInfo=new ProcessStartInfo{FileName=ytdlp,Arguments=String.Join(" ",args.ConvertAll(Quote).ToArray()),UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8,WorkingDirectory=ProcessSupport.WorkingDirectory};
+        p.StartInfo=new ProcessStartInfo{FileName=dependencies.Downloader,Arguments=String.Join(" ",args.ConvertAll(Quote).ToArray()),UseShellExecute=false,CreateNoWindow=true,WindowStyle=ProcessWindowStyle.Hidden,RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8,WorkingDirectory=ProcessSupport.WorkingDirectory};
         p.StartInfo.EnvironmentVariables["PYTHONIOENCODING"]="utf-8";p.OutputDataReceived+=(s,e)=>buffer.Receive(e.Data,true);p.ErrorDataReceived+=(s,e)=>buffer.Receive(e.Data,false);running=p;Busy(true);state.Text=ItemState(testingAuth?"Testing video access…":inspecting?"Inspecting formats…":"Connecting to website…");detail.Text=activeAuth?"Using saved sign-in…":"Trying without sign-in…";progress.Style=ProgressBarStyle.Marquee;progress.MarqueeAnimationSpeed=28;
         try{p.Start();p.BeginOutputReadLine();p.BeginErrorReadLine();outputTimer.Start();}catch{ProcessSupport.StopTree(p);p.Dispose();running=null;throw;}
         System.Threading.ThreadPool.QueueUserWorkItem(delegate{int code=-1;try{while(!p.WaitForExit(1000)){}if(buffer.WaitForDrain(5000))code=p.ExitCode;else{buffer.Add("[Linkdrop] Process exited, but output did not close. Completion could not be verified.");try{p.CancelOutputRead();p.CancelErrorRead();}catch(InvalidOperationException){}}}catch(Exception){buffer.Add("[Linkdrop] Could not verify process completion.");}try{BeginInvoke((Action)delegate{CompleteAttempt(p,code);});}catch{p.Dispose();}});
@@ -593,7 +606,7 @@ sealed class MainWindow : Form {
         bool authRejected=IsYouTubeVideo(activeLink)&&outcome.AuthRequired;
         bool browserError=activeAuth&&browserSpec!=null&&outcome.BrowserFailure;
         if(closeAfterOperation){CleanupCookie();batch=null;Close();return;}
-        if(IsYouTubeVideo(activeLink)&&code!=-1&&outcome.MayAuthenticate(code,cancelled,activeAuth,testingAuth,Authenticated)){
+        if(!inspecting&&IsYouTubeVideo(activeLink)&&code!=-1&&outcome.MayAuthenticate(code,cancelled,activeAuth,testingAuth,Authenticated)){
             Append("YouTube requested sign-in. Retrying once using the saved method.");
             activeAuth=true;
             try{PrepareAuthentication();}catch(Exception ex){
@@ -613,7 +626,7 @@ sealed class MainWindow : Form {
         batch=null;Busy(false);progress.Style=ProgressBarStyle.Blocks;progress.Value=code==0&&!cancelled?100:0;
         if(cancelled){state.Text="Operation cancelled";detail.Text="Partial downloads may remain and can be resumed.";}
         else if(code==0){state.Text=testingAuth?"Video access test passed":inspecting?"Format inspection complete":"Download complete";detail.Text=testingAuth?"Video metadata accessible; this does not prove signed-in status or guarantee download.":inspecting?"Available streams are listed in Download details.":(activeAuth?"Saved with your sign-in. Your file is in the selected folder.":"Saved without sign-in. Your file is in the selected folder.");}
-        else{state.Text=code==-1?"Operation completion unverified":"Operation failed (exit code "+code+")";detail.Text=code==-1?"Check the output folder and Download details before retrying.":browserError?"Browser cookies inaccessible. Check your Firefox or LibreWolf profile, or import a cookie file.":activeAuth&&authRejected?"Authentication rejected. Verify account access in your browser or export fresh cookies.":authRejected?"YouTube requires sign-in or verification. Open Settings > YouTube sign-in.":outcome.FormatFailure?"Selected quality or source codec is unavailable. Try Automatic codecs or MKV.":"See Download details for the reason.";SetDetails(true);}
+        else{state.Text=code==-1?"Operation completion unverified":"Operation failed (exit code "+code+")";detail.Text=code==-1?"Check the output folder and Download details before retrying.":browserError?"Browser cookies inaccessible. Check your Firefox or LibreWolf profile, or import a cookie file.":activeAuth&&authRejected?"Authentication rejected. Verify account access in your browser or export fresh cookies.":authRejected?"YouTube requires sign-in or verification. Open Settings > Preferences > Cookies and sign-in.":outcome.FormatFailure?"Selected quality or source codec is unavailable. Try Automatic codecs or MKV.":"See Download details for the reason.";SetDetails(true);}
     }
     void CancelDownload(){
         var p=running;if(p==null||cancellationPending)return;
