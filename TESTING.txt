@@ -1,0 +1,23 @@
+Linkdrop 0.24.1 Windows Forms preview
+Source commit fd10e94e7a6f5290ff4fc147f56d23b5c68370c1
+Branch fix/0.24.1-review-fixes (PR #4)
+https://github.com/divemost/divemost-linkdrop/commit/fd10e94e7a6f5290ff4fc147f56d23b5c68370c1
+
+These unsigned Windows downloads were built with Mono's C# compiler on
+Linux and NSIS 3.11. The installer contains the same Linkdrop.exe as the
+standalone download. Windows needs .NET Framework 4.8. No Mono installation
+is needed. Compare Get-FileHash in PowerShell with SHA256SUMS.txt.
+
+GitHub Actions also built the branch using Microsoft's compiler. These are
+separate artifacts with different hashes.
+https://github.com/divemost/divemost-linkdrop/actions/runs/50023899359
+
+The installer offers Start menu (default on) and Desktop (default off).
+Settings has an integrated close button. Drag by the space beside the tabs.
+The mouse wheel scrolls the page over closed or expanded dropdowns.
+
+Local testing included the dark and light interfaces, wheel input, missing
+browser profile handling, a window resize check and a loopback MP4 download.
+The Linux media test used a stand-in for native Windows edit geometry.
+Native Windows focus changes, taskbar, corner rendering, multi-monitor DPI,
+and the install/uninstall flow remain to be checked interactively.
