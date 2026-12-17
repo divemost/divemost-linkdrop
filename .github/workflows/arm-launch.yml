@@ -33,6 +33,30 @@ jobs:
         shell: pwsh
         run: |
           Set-Location arm
+          # A first-login web experience can cover the entire disposable Windows 11
+          # test VM, even with Linkdrop on top. Minimize it for this test only.
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class DesktopTest {
+              [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+              [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
+              [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int command);
+              [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(long p);
+          }
+          '@
+          $covered = @()
+          foreach ($h in @([DesktopTest]::GetForegroundWindow(), [DesktopTest]::WindowFromPoint(([long]112 -shl 32) -bor 771))) {
+            if (!$h -or $h -in $covered) { continue }
+            [uint32]$owner = 0
+            $null = [DesktopTest]::GetWindowThreadProcessId($h,[ref]$owner)
+            $app = Get-Process -Id $owner -ErrorAction SilentlyContinue
+            if ($app.ProcessName -eq 'WWAHost') {
+              $covered += $h
+              $null = [DesktopTest]::ShowWindowAsync($h,6)
+              Write-Host "::notice::Minimized Windows welcome window for the UI test"
+            }
+          }
           $user = 'LinkdropTest'
           $pw = ConvertTo-SecureString ((New-Guid).Guid+'aA7!') -AsPlainText -Force
           $work = Join-Path $env:PUBLIC 'LinkdropTest'
@@ -53,5 +77,6 @@ jobs:
             Write-Host "::error::$($_.Exception.Message)"
             throw
           } finally {
+            foreach ($h in $covered) { $null = [DesktopTest]::ShowWindowAsync($h,9) }
             Remove-LocalUser -Name $user
           }
