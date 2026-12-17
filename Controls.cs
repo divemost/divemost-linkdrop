@@ -41,7 +41,7 @@ internal class RoundedButton : Button {
     protected override void OnGotFocus(EventArgs e){base.OnGotFocus(e);Invalidate();}
     protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);pressed=false;Invalidate();}
     protected override void OnPaint(PaintEventArgs e){
-        if(UiTheme.HighContrast&&!(this is ThemeButton)&&!(this is SettingsButton)){base.OnPaint(e);return;}
+        if(UiTheme.HighContrast&&!(this is ThemeButton)&&!(this is CaptionButton)){base.OnPaint(e);return;}
         var g=e.Graphics;g.Clear(Parent==null?UiTheme.Background:Parent.BackColor);g.SmoothingMode=SmoothingMode.AntiAlias;
         bool main=String.Equals(Tag as string,"primary",StringComparison.Ordinal);Color bg=Enabled?(pressed?FlatAppearance.MouseDownBackColor:hover?FlatAppearance.MouseOverBackColor:BackColor):UiTheme.DisabledSurface;
         Color fg=Enabled?(main?UiTheme.OnPrimary:UiTheme.Text):UiTheme.DisabledText;
@@ -102,12 +102,38 @@ internal sealed class ThemeButton : RoundedButton {
         }
     }
 }
-// A gear drawn in the same stroke weight and size as the appearance glyphs.
-// Keep Button's native keyboard activation and accessible name in every theme.
-internal sealed class SettingsButton : RoundedButton {
-    internal SettingsButton(){Text="Settings";AccessibleName="Settings";AccessibleDescription="YouTube sign-in and advanced download options";}
+// Keep real buttons for keyboard activation and accessibility. Paint only
+// the symbols at rest so window controls and Settings share a single baseline.
+internal class CaptionButton : RoundedButton {
+    internal CaptionButton(string name){Text=AccessibleName=name;}
+    protected override void OnPaint(PaintEventArgs e){
+        bool hover=Enabled&&ClientRectangle.Contains(PointToClient(Cursor.Position));
+        bool close=hover&&Text=="Close";
+        Color bg=close?Color.FromArgb(196,43,28):hover?UiTheme.Hover:UiTheme.Background;
+        Color fg=!Enabled?UiTheme.DisabledText:close?Color.White:hover?UiTheme.Accent:UiTheme.Text;
+        e.Graphics.Clear(bg);DrawContent(e.Graphics,fg);
+        if(Focused&&ShowFocusCues)ControlPaint.DrawFocusRectangle(e.Graphics,Rectangle.Inflate(ClientRectangle,-3,-3),fg,bg);
+    }
     protected override void DrawContent(Graphics g,Color fg){
-        float x=Width/2f,y=Height/2f,r=Math.Max(4,Math.Min(Width,Height)*.28f);
+        int x=Width/2,y=Height/2,r=Math.Max(4,Font.Height/3);
+        using(var pen=new Pen(fg,Math.Max(1f,Font.Height/19f))){
+            if(Text=="Minimize")g.DrawLine(pen,x-r,y,x+r,y);
+            else if(Text=="Close"){
+                g.SmoothingMode=SmoothingMode.AntiAlias;
+                g.DrawLine(pen,x-r,y-r,x+r,y+r);g.DrawLine(pen,x+r,y-r,x-r,y+r);
+            }else if(Text=="Restore"){
+                int inset=Math.Max(2,r/2);
+                g.DrawRectangle(pen,x-r,y-r+inset,2*r-inset,2*r-inset);
+                g.DrawLines(pen,new[]{new Point(x-r+inset,y-r+inset),new Point(x-r+inset,y-r),
+                    new Point(x+r,y-r),new Point(x+r,y+r-inset),new Point(x+r-inset,y+r-inset)});
+            }else g.DrawRectangle(pen,x-r,y-r,2*r,2*r);
+        }
+    }
+}
+internal sealed class SettingsButton : CaptionButton {
+    internal SettingsButton():base("Settings"){}
+    protected override void DrawContent(Graphics g,Color fg){
+        float x=Width/2f,y=Height/2f,r=Math.Max(4,Math.Min(Width,Height)*.215f);
         var points=new PointF[32];
         // Eight evenly spaced teeth; inner and outer radii are proportional.
         for(int i=0;i<points.Length;i++){
@@ -115,7 +141,7 @@ internal sealed class SettingsButton : RoundedButton {
             float radius=(corner==1||corner==2)?r:r*.73f;
             points[i]=new PointF(x+(float)Math.Cos(angle)*radius,y+(float)Math.Sin(angle)*radius);
         }
-        using(var pen=new Pen(fg,Math.Max(1.35f,r*.19f))){
+        using(var pen=new Pen(fg,Math.Max(1f,r*.13f))){
             pen.LineJoin=LineJoin.Round;g.SmoothingMode=SmoothingMode.AntiAlias;g.DrawPolygon(pen,points);
             float inner=r*.31f;g.DrawEllipse(pen,x-inner,y-inner,inner*2,inner*2);
         }
@@ -190,31 +216,4 @@ internal sealed class RoundedField : Panel {
     protected override void OnFontChanged(EventArgs e){base.OnFontChanged(e);ArrangeInput();}
     protected override void OnMouseDown(MouseEventArgs e){base.OnMouseDown(e);if(input!=null&&input.Enabled)input.Focus();}
     protected override void OnPaint(PaintEventArgs e){base.OnPaint(e);if(input==null)return;var g=e.Graphics;g.Clear(Parent==null?UiTheme.Background:Parent.BackColor);g.SmoothingMode=SmoothingMode.AntiAlias;UiShape.Box(g,new RectangleF(0,0,Width,Height),input.Enabled?UiTheme.Surface:UiTheme.DisabledSurface,input.Focused?UiTheme.Accent:UiTheme.Border,UiShape.Radius(this));}
-}
-
-// Render the approved logo once at the exact on-screen pixel size, without a second Zoom resample.
-internal sealed class CrispLogo : PictureBox {
-    Bitmap rendered;
-    Image source;
-    Size renderedSize;
-    protected override void OnPaint(PaintEventArgs e){
-        Image image=Image;
-        if(image==null||ClientSize.Width<=0||ClientSize.Height<=0)return;
-        float scale=Math.Min((float)ClientSize.Width/image.Width,(float)ClientSize.Height/image.Height);
-        var size=new Size(Math.Max(1,(int)Math.Round(image.Width*scale)),Math.Max(1,(int)Math.Round(image.Height*scale)));
-        if(rendered==null||source!=image||renderedSize!=size){
-            if(rendered!=null)rendered.Dispose();
-            rendered=new Bitmap(size.Width,size.Height,System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
-            using(var g=Graphics.FromImage(rendered))using(var attributes=new System.Drawing.Imaging.ImageAttributes()){
-                g.CompositingMode=CompositingMode.SourceCopy;
-                g.InterpolationMode=InterpolationMode.HighQualityBilinear;
-                g.PixelOffsetMode=PixelOffsetMode.Half;
-                attributes.SetWrapMode(WrapMode.TileFlipXY);
-                g.DrawImage(image,new Rectangle(Point.Empty,size),0,0,image.Width,image.Height,GraphicsUnit.Pixel,attributes);
-            }
-            source=image;renderedSize=size;
-        }
-        e.Graphics.DrawImageUnscaled(rendered,(ClientSize.Width-size.Width)/2,(ClientSize.Height-size.Height)/2);
-    }
-    protected override void Dispose(bool disposing){if(disposing&&rendered!=null){rendered.Dispose();rendered=null;}base.Dispose(disposing);}
 }

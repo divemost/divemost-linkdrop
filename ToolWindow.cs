@@ -32,6 +32,7 @@ sealed class ToolWindow : Panel {
     public event Action Changed;
     public bool Changing {get; private set;}
     public bool Checking {get{return working;}}
+    public bool DownloaderPending {get;private set;}
     public bool LocalPending {get;private set;}
     public string Downloader {get;private set;}
     public string FFmpeg {get;private set;}
@@ -43,7 +44,7 @@ sealed class ToolWindow : Panel {
     // Settings only attaches it to the dialog, even if a check is in progress.
     public ToolWindow(Form owner){
         this.owner=owner;
-        Font=owner.Font;Dock=DockStyle.Fill;Visible=false;LocalPending=true;
+        Font=owner.Font;Dock=DockStyle.Fill;Visible=false;DownloaderPending=LocalPending=true;
         var top=new TableLayoutPanel{Dock=DockStyle.Top,Height=46,ColumnCount=3,RowCount=1,Margin=Padding.Empty};
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,120));
@@ -96,7 +97,7 @@ sealed class ToolWindow : Panel {
         Downloader=tools[0].Usable?tools[0].Path:null;
         FFmpeg=tools[1].Usable?tools[1].Path:null;
         Runtime=SelectRuntime(tools[2].Usable?tools[2].Path:null,tools[3].Usable?tools[3].Path:null);
-        LocalPending=false;Notify();
+        DownloaderPending=LocalPending=false;Notify();
     }
     internal static string SelectRuntime(string deno,string node){
         return deno!=null?"deno:"+deno:node!=null?"node:"+node:null;
@@ -277,7 +278,7 @@ sealed class ToolWindow : Panel {
     }
     public void Scan(){
         if(working)return;
-        LocalPending=true;Busy(true);Working("Checking installed tools…");summary.Text="Checking local versions…";
+        DownloaderPending=LocalPending=true;Runtime=null;Busy(true);Working("Checking installed tools…");summary.Text="Checking local versions…";
         log.Clear();
         foreach(Tool t in tools){SetRowStatus(t,"Checking…","muted");t.VersionLabel.Text="";}
         ThreadPool.QueueUserWorkItem(delegate{
@@ -286,6 +287,10 @@ sealed class ToolWindow : Panel {
                     Post(()=>progressStatus.Text="Checking "+t.Name+"…");
                     CheckLocal(new[]{t},line=>Post(()=>Append(line)));
                     PublishRow(t,false);
+                    // Publish each verified path before probing optional runtimes.
+                    string path=t.Usable?t.Path:null;
+                    if(t==tools[0])Post(()=>{Downloader=path;DownloaderPending=false;Notify();});
+                    if(t==tools[1])Post(()=>{FFmpeg=path;LocalPending=false;Notify();});
                 }
                 // The UI can use verified paths while WinGet still checks for updates.
                 Post(()=>{PublishLocal();summary.Text="Checking for updates…";progressStatus.Text="Checking WinGet…";});

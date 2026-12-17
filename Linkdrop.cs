@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
@@ -99,32 +100,124 @@ sealed class MainWindow : Form {
     }
     static readonly string[] ClientIds = {"default","android_vr","web_embedded","mweb","web","tv","ios","android"};
     static readonly string[] ClientLabels = {"Automatic (yt-dlp default)","Android VR","Embedded web","Mobile web","Web","TV","iOS","Android"};
+    readonly CaptionButton maximize=new CaptionButton("Maximize");
+    readonly Font titleFont=new Font("Segoe UI",13f,FontStyle.Bold);
+    Image logo;
+    const int WM_NCCALCSIZE=0x83,WM_NCHITTEST=0x84;
+    const int WS_SYSMENU=0x80000,WS_THICKFRAME=0x40000,WS_MINIMIZEBOX=0x20000,WS_MAXIMIZEBOX=0x10000;
+    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr window);
+
+    [DllImport("user32.dll",EntryPoint="SendMessageW")]
+    static extern IntPtr SendMessage(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam);
+    protected override void OnHandleCreated(EventArgs e){
+        base.OnHandleCreated(e);
+        // Borderless windows still need the large icon for the taskbar and Alt+Tab.
+        if(Environment.OSVersion.Platform==PlatformID.Win32NT&&Icon!=null){
+            const int WM_SETICON=0x80;
+            SendMessage(Handle,WM_SETICON,(IntPtr)1,Icon.Handle);
+            SendMessage(Handle,WM_SETICON,IntPtr.Zero,Icon.Handle);
+        }
+    }
+
+    // Keep Windows sizing, snapping, the system menu and taskbar commands.
+    // The title and buttons share our client area instead of a second caption.
+    protected override CreateParams CreateParams {
+        get{
+            var cp=base.CreateParams;
+            if(Environment.OSVersion.Platform==PlatformID.Win32NT)
+                cp.Style|=WS_SYSMENU|WS_THICKFRAME|WS_MINIMIZEBOX|WS_MAXIMIZEBOX;
+            return cp;
+        }
+    }
+    protected override void WndProc(ref Message m){
+        if(m.Msg==WM_NCCALCSIZE&&Environment.OSVersion.Platform==PlatformID.Win32NT){
+            // The first RECT is the new client area for both forms of this message.
+            if(IsZoomed(m.HWnd)){
+                Rectangle area=Screen.FromHandle(m.HWnd).WorkingArea;
+                Marshal.WriteInt32(m.LParam,0,area.Left);Marshal.WriteInt32(m.LParam,4,area.Top);
+                Marshal.WriteInt32(m.LParam,8,area.Right);Marshal.WriteInt32(m.LParam,12,area.Bottom);
+            }
+            m.Result=IntPtr.Zero;return;
+        }
+        if(m.Msg==WM_NCHITTEST){
+            long pos=m.LParam.ToInt64();
+            Point p=PointToClient(new Point(unchecked((short)pos),unchecked((short)(pos>>16))));
+            m.Result=(IntPtr)FrameHit(p,ClientSize,Padding,WindowState==FormWindowState.Maximized);
+            return;
+        }
+        base.WndProc(ref m);
+    }
+    internal static int FrameHit(Point p,Size size,Padding padding,bool maximized){
+        const int client=1,caption=2,left=10,right=11,top=12,topLeft=13,topRight=14,bottom=15,bottomLeft=16,bottomRight=17;
+        if(!maximized){
+            bool l=p.X<padding.Left,r=p.X>=size.Width-padding.Right;
+            if(p.Y<padding.Left)return l?topLeft:r?topRight:top;
+            if(p.Y>=size.Height-padding.Bottom)return l?bottomLeft:r?bottomRight:bottom;
+            if(l||r)return l?left:right;
+        }
+        return p.Y<padding.Top?caption:client;
+    }
+    protected override void OnPaint(PaintEventArgs e){
+        base.OnPaint(e);
+        int height=Padding.Top,side=height*2/3;
+        if(logo!=null&&side>0){
+            e.Graphics.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+            e.Graphics.DrawImage(logo,new Rectangle(height/3,(height-side)/2,side,side));
+            TextRenderer.DrawText(e.Graphics,"Linkdrop",titleFont,new Rectangle(height+6,0,Width/2,height),
+                UiTheme.Text,TextFormatFlags.VerticalCenter|TextFormatFlags.Left|TextFormatFlags.SingleLine);
+        }
+        if(WindowState==FormWindowState.Normal&&Width>0&&Height>0)
+            using(var border=new Pen(UiTheme.Track))e.Graphics.DrawRectangle(border,0,0,Width-1,Height-1);
+    }
+    void ToggleMaximize(){
+        WindowState=WindowState==FormWindowState.Maximized?FormWindowState.Normal:FormWindowState.Maximized;
+    }
+    void BuildCaption(){
+        using(var stream=System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("Linkdrop.logo.png")){
+            if(stream!=null)using(var image=Image.FromStream(stream))logo=new Bitmap(image);
+        }
+        Disposed+=(s,e)=>{if(logo!=null)logo.Dispose();titleFont.Dispose();};
+        var minimize=new CaptionButton("Minimize");var close=new CaptionButton("Close");
+        minimize.Click+=(s,e)=>WindowState=FormWindowState.Minimized;
+        maximize.Click+=(s,e)=>ToggleMaximize();
+        close.Click+=(s,e)=>Close();
+        settingsButton.Click+=(s,e)=>{dialogOpen=true;try{ShowSettings();}finally{dialogOpen=false;}};
+        settingsButton.AccessibleDescription="Appearance, sign-in, advanced options and dependencies";
+        Button[] buttons={settingsButton,minimize,maximize,close};
+        for(int i=0;i<buttons.Length;i++){
+            Button b=buttons[i];b.TabIndex=i;b.Cursor=Cursors.Hand;
+            b.Anchor=AnchorStyles.Top|AnchorStyles.Right;
+            b.SetBounds(ClientSize.Width-Padding.Right-(buttons.Length-i)*46,Padding.Left,46,Padding.Top-Padding.Left);
+            Controls.Add(b);b.BringToFront();appearanceTip.SetToolTip(b,b.Text);
+        }
+        Resize+=(s,e)=>{
+            string name=WindowState==FormWindowState.Maximized?"Restore":"Maximize";
+            if(maximize.Text!=name){
+                maximize.Text=maximize.AccessibleName=name;appearanceTip.SetToolTip(maximize,name);maximize.Invalidate();
+            }
+            Invalidate();
+        };
+    }
     public MainWindow() {
+        FormBorderStyle=FormBorderStyle.None;
+        Padding=new Padding(5,46,5,5);
+        DoubleBuffered=true;
         Text = "Linkdrop "+AppVersion; Font = new Font("Segoe UI", 10f); ForeColor=ink;
         BackColor=UiTheme.Background; ClientSize=new Size(840, 590); MinimumSize=new Size(740, 520);
         AutoScaleMode=AutoScaleMode.Font; StartPosition=FormStartPosition.CenterScreen;
         dependencies=new ToolWindow(this);
         dependencies.Changed+=RefreshTools;
         Disposed+=(s,e)=>dependencies.Dispose();
-        var root=new TableLayoutPanel { Dock=DockStyle.None, Anchor=AnchorStyles.Top|AnchorStyles.Left, Padding=new Padding(26,22,26,18), ColumnCount=1, RowCount=14,AutoScroll=false,GrowStyle=TableLayoutPanelGrowStyle.FixedSize };
+        var root=new TableLayoutPanel { Dock=DockStyle.None, Anchor=AnchorStyles.Top|AnchorStyles.Left, Padding=new Padding(22,4,22,16), ColumnCount=1, RowCount=14,AutoScroll=false,GrowStyle=TableLayoutPanelGrowStyle.FixedSize };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         mainHost=new Panel{Dock=DockStyle.Fill,Margin=Padding.Empty}; Controls.Add(mainHost);mainHost.Controls.Add(root);mainLayout=root;
         mainHost.Resize+=(a,b)=>CenterMainContent();LoadSignIn();
-        int[] heights={50,34,24,38,28,24,38,24,38,32,0,28,0,42};
+        int[] heights={0,34,24,38,28,24,38,24,38,32,0,28,0,42};
         for(int i=0;i<heights.Length;i++) root.RowStyles.Add(i==10?new RowStyle(SizeType.Percent,100):new RowStyle(SizeType.Absolute,heights[i]));
-        var ownedIcon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);Icon=ownedIcon;Disposed+=(a,b)=>{if(ownedIcon!=null)ownedIcon.Dispose();};
-        var brand=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Margin=new Padding(0)};
-        brand.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,58));brand.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));brand.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,44));
-        brand.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        var mark=new CrispLogo{Dock=DockStyle.Fill,SizeMode=PictureBoxSizeMode.Zoom,Margin=new Padding(0,0,8,2)};
-        using(var stream=System.Reflection.Assembly.GetExecutingAssembly().GetManifestResourceStream("Linkdrop.logo.png")){if(stream!=null)using(var image=Image.FromStream(stream))mark.Image=new Bitmap(image);}
-        mark.Disposed+=(a,b)=>{if(mark.Image!=null)mark.Image.Dispose();};
-        var head=LabelOf("Linkdrop",24f,true);brand.Controls.Add(mark,0,0);brand.Controls.Add(head,1,0);
-        var headerActions=new FlowLayoutPanel{Dock=DockStyle.Fill,FlowDirection=FlowDirection.RightToLeft,WrapContents=false,Margin=Padding.Empty,Padding=new Padding(0,10,0,0),TabStop=false};
-        StyleButton(settingsButton,"Settings",false);settingsButton.Dock=DockStyle.None;settingsButton.Size=new Size(32,28);settingsButton.Margin=Padding.Empty;settingsButton.TabIndex=0;
-        appearanceTip.SetToolTip(settingsButton,"Settings");settingsButton.AccessibleDescription="Appearance, sign-in, advanced options and dependencies";
-        settingsButton.Click+=(a,b)=>{dialogOpen=true;try{ShowSettings();}finally{dialogOpen=false;}};headerActions.Controls.Add(settingsButton);
-        brand.Controls.Add(headerActions,2,0);root.Controls.Add(brand,0,0);
+        ShowIcon=true;
+        var ownedIcon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        if(ownedIcon!=null){Icon=ownedIcon;Disposed+=(a,b)=>ownedIcon.Dispose();}
+        BuildCaption();
         var sub=LabelOf("Save video or audio from supported websites. YouTube sign-in is optional.",10f,false); UiTheme.Role(sub,"muted"); root.Controls.Add(sub,0,1);
         root.Controls.Add(LabelOf("Video links (separate with commas)",10f,true),0,2); url.Dock=DockStyle.Fill; url.Margin=new Padding(0,6,8,4);url.AccessibleName="Media links, separated by commas";url.MaxLength=65536;
         StyleButton(paste,"Paste",false); paste.Click+=(s,e)=>{try { if(Clipboard.ContainsText()) url.Text=Clipboard.GetText().Trim().Replace("\r\n",",").Replace("\r",",").Replace("\n",","); }catch(Exception ex){state.Text=ex.Message;} };
@@ -193,7 +286,7 @@ sealed class MainWindow : Form {
     int MainTargetHeight(){return MainFixedHeight()+(detailsVisible?Math.Max(170,Font.Height*12):0);}
     void ConfigureMainMinimum(){
         // Reserve room for meaningful details when present, preserving the expanded log.
-        int chrome=Height-ClientSize.Height;
+        int chrome=Height-ClientSize.Height+Padding.Vertical;
         int work=Screen.FromControl(this).WorkingArea.Height;
         int fixedHeight=MainFixedHeight();
         int targetHeight=MainTargetHeight();
@@ -217,7 +310,7 @@ sealed class MainWindow : Form {
         detailsToggle.Expanded=show;detailsHost.Controls[0].Visible=show;
         // Only the open log absorbs spare height; collapsed content remains compact.
         int maxHeight=Math.Max(1,Screen.FromControl(this).WorkingArea.Height-(Height-ClientSize.Height)-12);
-        int targetHeight=MainTargetHeight();
+        int targetHeight=MainTargetHeight()+Padding.Vertical;
         ConfigureMainMinimum();
         if(WindowState==FormWindowState.Normal){
             int desired=Math.Min(targetHeight,maxHeight);
@@ -247,7 +340,8 @@ sealed class MainWindow : Form {
             state.Text="Checking required tools…";detail.Text="You can paste links and choose settings in the meantime.";
         }else if(!start.Enabled){
             state.Text=dependencies.Changing?"Updating tools…":"Required tools need attention";
-            detail.Text=dependencies.Changing?"":("Check "+(dependencies.Downloader==null?"yt-dlp":"FFmpeg and FFprobe")+" in Settings > Dependencies.");
+            string missing=dependencies.Downloader!=null?"FFmpeg and FFprobe":dependencies.FFmpeg!=null?"yt-dlp":"yt-dlp, FFmpeg and FFprobe";
+            detail.Text=dependencies.Changing?"":("Check "+missing+" in Settings > Dependencies.");
         }else if(state.Text=="Required tools need attention"||state.Text=="Checking required tools…"||state.Text=="Updating tools…"){
             state.Text="Ready to download";detail.Text="";
         }
@@ -374,7 +468,7 @@ sealed class MainWindow : Form {
             populate();
             if(pref.Length==2){var k=browser.SelectedItem as BrowserKind;if(k!=null&&k.Name==pref[0]&&k.HasStore(pref[1])){int found=-1;for(int i=0;i<profile.Items.Count;i++)if(String.Equals(((BrowserProfile)profile.Items[i]).PathValue,pref[1],StringComparison.OrdinalIgnoreCase))found=i;if(found<0)found=profile.Items.Add(new BrowserProfile(pref[1]));profile.SelectedIndex=found;}}
             Action checks=delegate{
-                string issue=dependencies.Changing?"Wait for the current tool change to finish.":dependencies.LocalPending?"Checking yt-dlp…":dependencies.Downloader==null?"Check yt-dlp on the Dependencies tab.":null;
+                string issue=dependencies.Changing?"Wait for the current tool change to finish.":dependencies.DownloaderPending?"Checking yt-dlp…":dependencies.Downloader==null?"Check yt-dlp on the Dependencies tab.":null;
                 bool selected=method.SelectedIndex==2?profile.SelectedItem!=null:method.SelectedIndex==1&&chosen!=null;
                 string testIssue=issue??(!selected?"Choose a profile or cookie file to test access.":!IsYouTubeVideo(CheckLink(testLink.Text))?"Enter a direct YouTube video link to test access.":null);
                 string formatIssue=issue??(CheckLink(formatLink.Text)==null?"Enter one video link to list available formats.":null);
@@ -527,7 +621,7 @@ sealed class MainWindow : Form {
     static string FirstVideoLink(string input){string[] links;string error;return DownloadBatch.TryParse(input,VideoLink,out links,out error)?links[0]:null;}
     string ItemState(string text){return batch!=null&&batch.Total>1?"Video "+batch.Number+" of "+batch.Total+" — "+text:text;}
     void StartOperation(bool list,bool testAuth=false,string checkUrl=null){
-        if(running!=null||dependencies.LocalPending||dependencies.Changing||dependencies.Downloader==null||(!list&&!CanDownload))return;
+        if(running!=null||dependencies.DownloaderPending||dependencies.Changing||dependencies.Downloader==null||(!list&&!CanDownload))return;
         string[] links;string parseError;if(!DownloadBatch.TryParse(list?checkUrl:url.Text,VideoLink,out links,out parseError)){state.Text="Invalid video links";detail.Text=parseError;url.Focus();return;}
         if(testAuth&&(!Authenticated||!IsYouTubeVideo(links[0]))){state.Text="YouTube link required";detail.Text="Sign-in tests are limited to direct YouTube videos.";return;}
         try{

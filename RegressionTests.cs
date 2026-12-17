@@ -44,6 +44,11 @@ static class RegressionTests {
             a=new AttemptOutcome();a.Observe("ERROR: disk full");Check(!a.MayRetryClient(1,false,false,3)&&!a.MayAuthenticate(1,false,false,false,true),"Disk error does not retry");
             a=new AttemptOutcome();a.Observe("ERROR: failed to write file named sign in to confirm your age");Check(!a.AuthRequired,"Unrelated error text never enables authentication");
             var output=new OperationOutput();output.Add("ERROR: [youtube] Sign in to confirm your age");for(int i=0;i<5000;i++)output.Add(new string('x',1000));var lines=output.Drain(Int32.MaxValue);Check(lines.Length<=2049&&lines.Sum(x=>x.Length)<530000,"Bounded log buffer");Check(output.Outcome.AuthRequired,"Dropped display lines retain retry classification");Check(output.Drain(20).Length==0,"Queue drains completely");Check(!output.WaitForDrain(1),"Missing EOF has bounded wait");output.Receive(null,true);output.Receive(null,false);Check(output.WaitForDrain(1),"Both EOF markers complete the drain");
+            var size=new System.Drawing.Size(840,540);
+            var border=new System.Windows.Forms.Padding(5,46,5,5);
+            Check(MainWindow.FrameHit(new System.Drawing.Point(20,25),size,border,false)==2,"Drag the integrated title");
+            Check(MainWindow.FrameHit(new System.Drawing.Point(839,2),size,border,false)==14,"Resize from the top right");
+            Check(MainWindow.FrameHit(new System.Drawing.Point(1,330),size,border,true)==1,"No resize when maximized");
             Check(MainWindow.CheckLink("https://youtu.be/"+id)==canonical,"Direct YouTube diagnostic URL");
             Check(MainWindow.CheckLink(canonical+","+second)==null,"Reject multiple diagnostic links");
             Check(MainWindow.CheckLink("")==null&&MainWindow.CheckLink(other)==other,"Format inspection requires one valid link");
