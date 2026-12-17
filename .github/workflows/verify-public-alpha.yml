@@ -1,0 +1,62 @@
+name: Verify the ten draft assets and add the checksum file
+on:
+  push:
+    branches: [release/rust-0.25.0-alpha.1]
+    paths: [.github/workflows/verify-public-alpha.yml]
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_ID: 486489439
+      TAG: v0.25.0-alpha.1
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Fetch all draft assets and verify file identities
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > draft.json
+          jq -e '.draft and .prerelease and .tag_name=="v0.25.0-alpha.1" and .target_commitish=="88b2e84f36742640bbe7cd7bdec25e4576184940" and (.assets|length)==10' draft.json
+          mkdir assets
+          cd assets
+          jq -r '.assets[]|[.id,.name,.digest]|@tsv' ../draft.json | while read -r id name digest; do
+            [[ "$name" =~ ^Linkdrop-0\.25\.0-alpha\.1-[a-zA-Z0-9.-]+$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/releases/assets/$id" -H 'Accept: application/octet-stream' > "$name"
+            echo "${digest#sha256:}  $name" | sha256sum -c
+          done
+          sha256sum -c <<'HASHES'
+          c61aeaa9e7dc3573cefe593c4b27bb6a1c21eb0e964f1674b9d28b08563b11aa  Linkdrop-0.25.0-alpha.1-Rust-Windows-x64-Portable.exe
+          42e380f74354114ef089e31fe18a21a5a058864a9511d69b2de585f7ff8157d0  Linkdrop-0.25.0-alpha.1-Rust-Windows-x64-Setup.exe
+          5cea57f65ae247bad3237523b66dcc81982ac19f6d3d92cfc5cb899bff5e46af  Linkdrop-0.25.0-alpha.1-Third-Party-Notices.zip
+          HASHES
+      - name: Check platform, app bundles, package contents and launch permissions
+        run: |
+          set -euo pipefail
+          cd assets
+          sha256sum --strict -c ../distribution/expected.txt
+          unzip -tq *Notices.zip
+          for arch in x64 ARM64; do
+            7z x "-o../win-$arch" *Windows-$arch-Setup.exe Linkdrop.exe
+            cmp "../win-$arch/Linkdrop.exe" *Windows-$arch-Portable.exe
+            if [[ "$arch" = x64 ]]; then deb=amd64; machine=x86-64; else deb=arm64; machine=aarch64; fi
+            dpkg-deb -x *Linux-$arch.deb "../linux-$arch"
+            test "$(dpkg-deb -f *Linux-$arch.deb Architecture)" = "$deb"
+            test "$(dpkg-deb -f *Linux-$arch.deb Version)" = 0.25.0~alpha.1
+            test -x "../linux-$arch/usr/bin/linkdrop"
+            file "../linux-$arch/usr/bin/linkdrop" | grep -q "ELF 64-bit.*$machine"
+            tar -xzOf *Linux-$arch.tar.gz "Linkdrop-0.25.0-alpha.1-Linux-$arch/Linkdrop" | cmp - "../linux-$arch/usr/bin/linkdrop"
+          done
+          python3 ../distribution/verify.py || { echo "::error::Architecture validation failed"; exit 1; }
+      - name: Upload the checksum file to the draft
+        run: |
+          cd assets
+          export LC_ALL=C
+          sha256sum Linkdrop-* > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" | jq -e '.draft and (.assets|length)==10'
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" SHA256SUMS.txt
