@@ -23,6 +23,11 @@ public static class LinkdropWindowTest {
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
     [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string name);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point point);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint x,uint y,uint buttons,IntPtr extra);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out Rect rect, int size);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
 }
@@ -60,11 +65,34 @@ function Test-Settings([IntPtr] $Window) {
     $width = $rect.Right
     $height = $rect.Bottom
     $dialog = [IntPtr]::Zero
-    foreach ($offset in 161,160,165) {
+    $null = [LinkdropWindowTest]::SetForegroundWindow($Window)
+    $pos = [LinkdropWindowTest+Point]::new()
+    $cursor = [LinkdropWindowTest+Point]::new()
+    $pos.X = $width - [int](161 * $scale)
+    $pos.Y = [int](22 * $scale)
+    $coords = ($pos.Y -shl 16) -bor $pos.X
+    if (![LinkdropWindowTest]::ClientToScreen($Window,[ref]$pos)) { throw 'No screen position' }
+    $hit = [LinkdropWindowTest]::SendMessage($Window,0x84,0,(($pos.Y -shl 16) -bor ($pos.X -band 65535)))
+    foreach ($method in 'cursor','messages','queued') {
         if ([LinkdropWindowTest]::IsWindowEnabled($Window)) {
-            $coords = ([int](22 * $scale) -shl 16) -bor ($width - [int]($offset * $scale))
-            foreach ($msg in 0x200,0x201,0x200,0x202) {
-                if (![LinkdropWindowTest]::PostMessage($Window,$msg,[int]($msg -eq 0x201),$coords)) { throw 'Input message failed' }
+            $moved = [LinkdropWindowTest]::SetCursorPos($pos.X,$pos.Y)
+            Start-Sleep -Milliseconds 250
+            $null = [LinkdropWindowTest]::GetCursorPos([ref]$cursor)
+            $target = [LinkdropWindowTest]::WindowFromPoint($cursor)
+            Write-Host "Gear $($pos.X) $($pos.Y) hit $hit, move $moved to $($cursor.X) $($cursor.Y), target $target expected $Window"
+            if ($method -eq 'cursor' -and $target -eq $Window -and $cursor.X -eq $pos.X -and $cursor.Y -eq $pos.Y) {
+                [LinkdropWindowTest]::mouse_event(2,0,0,0,0)
+                Start-Sleep -Milliseconds 100
+                [LinkdropWindowTest]::mouse_event(4,0,0,0,0)
+            } elseif ($method -eq 'messages') {
+                foreach ($msg in 0x200,0x201,0x202) {
+                    $null = [LinkdropWindowTest]::SendMessage($Window,$msg,[int]($msg -eq 0x201),$coords)
+                    Start-Sleep -Milliseconds 100
+                }
+            } else {
+                foreach ($msg in 0x200,0x201,0x200,0x202) {
+                    if (![LinkdropWindowTest]::PostMessage($Window,$msg,[int]($msg -eq 0x201),$coords)) { throw 'Input message failed' }
+                }
             }
         }
         for ($i = 0; $i -lt 25; $i++) {
