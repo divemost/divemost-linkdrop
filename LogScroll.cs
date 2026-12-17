@@ -154,12 +154,15 @@ internal sealed class ThemedScrollbar : Control {
 // An outer clipping panel keeps the themed scroll thumb independent of the
 // moving content, including when a sign-in choice adds or removes rows.
 internal sealed class SettingsPage : Panel {
+    // Shared by the scrolling content, fixed dependency actions and footer.
+    internal const int RightInset=26;
     readonly Panel canvas=new Panel();
     readonly ThemedScrollbar bar;
     Control body;
     int offset,wheelRemainder;
     internal SettingsPage(){
         Dock=DockStyle.Fill;
+        Padding=new Padding(0,0,RightInset,0);
         bar=new ThemedScrollbar(ScrollTo,18,"Settings scrollbar");
         Controls.Add(canvas);Controls.Add(bar);
     }
@@ -184,7 +187,7 @@ internal sealed class SettingsPage : Panel {
         if(body==null||ClientSize.Width<=0||ClientSize.Height<=0)return;
         int gutter=Math.Max(18,Font.Height+3);
         bar.SetBounds(Width-gutter+4,0,gutter-4,Height);
-        canvas.Width=Math.Max(1,Width-gutter-4);
+        canvas.Width=Math.Max(1,Width-Math.Max(gutter+4,Padding.Right));
         canvas.Height=body.Height;
         bar.Visible=body.Height>Height;
         ScrollTo(offset);

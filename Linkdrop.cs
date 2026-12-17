@@ -447,16 +447,16 @@ sealed class MainWindow : LinkdropWindow {
         return layout;
     }
     Label SectionTitle(string text,bool divider){
-        var title=LabelOf(text,12,true);title.AutoSize=true;title.Padding=new Padding(0,divider?16:4,0,8);
+        var title=LabelOf(text,12,true);title.AutoSize=true;title.Padding=new Padding(0,divider?22:4,0,10);
         if(divider)title.Paint+=(a,b)=>{using(var pen=new Pen(UiTheme.Track))b.Graphics.DrawLine(pen,0,5,title.Width,5);};
         return title;
     }
-    TableLayoutPanel SettingRow(string heading,string description,Control control){
+    TableLayoutPanel SettingRow(string heading,string description,Control control,int controlWidth=320){
         var label=LabelOf(description,10,false);label.AutoSize=true;label.AutoEllipsis=false;UiTheme.Role(label,"muted");
         var name=LabelOf(heading,10,true);name.AutoSize=true;
         var left=StackSections(name,label);left.Margin=new Padding(0,6,16,12);
         var row=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=2,RowCount=1};
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,320));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,controlWidth));
         row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         control.Dock=DockStyle.None;control.Anchor=AnchorStyles.Left|AnchorStyles.Right;control.Margin=Padding.Empty;
         row.Controls.Add(left,0,0);row.Controls.Add(control,1,0);return row;
@@ -470,14 +470,15 @@ sealed class MainWindow : LinkdropWindow {
         var group=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
             Padding=new Padding(0,4,0,4),ColumnCount=1,RowCount=heights.Length};
         group.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        foreach(int h in heights)group.RowStyles.Add(new RowStyle(SizeType.Absolute,h));
+        // Let wrapped instructions and warnings take exactly as many lines as needed.
+        foreach(int h in heights)group.RowStyles.Add(h==0?new RowStyle(SizeType.AutoSize):new RowStyle(SizeType.Absolute,h));
         return group;
     }
     void ShowSettings(int initialTab=0){
-        using(var d=new LinkdropWindow {Text="Linkdrop — Settings",Font=Font,ClientSize=new Size(680,650),StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false,BackColor=BackColor,AutoScaleMode=AutoScaleMode.Font}){
+        using(var d=new LinkdropWindow {Text="Linkdrop — Settings",Font=Font,ClientSize=new Size(752,720),StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false,BackColor=BackColor,AutoScaleMode=AutoScaleMode.Font}){
             var dialogIcon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);d.Icon=dialogIcon;d.Disposed+=(a,b)=>{if(dialogIcon!=null)dialogIcon.Dispose();};
-            var shell=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(22,6,4,16),ColumnCount=1,RowCount=3};
-            shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));shell.RowStyles.Add(new RowStyle(SizeType.Absolute,42));shell.RowStyles.Add(new RowStyle(SizeType.Percent,100));shell.RowStyles.Add(new RowStyle(SizeType.Absolute,54));d.Controls.Add(shell);
+            var shell=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(32,10,6,20),ColumnCount=1,RowCount=3};
+            shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));shell.RowStyles.Add(new RowStyle(SizeType.Absolute,42));shell.RowStyles.Add(new RowStyle(SizeType.Percent,100));shell.RowStyles.Add(new RowStyle(SizeType.Absolute,48));d.Controls.Add(shell);
             var strip=new TableLayoutPanel{Dock=DockStyle.Fill,Margin=Padding.Empty,ColumnCount=5,RowCount=1};
             foreach(int width in new[]{132,152,94})strip.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,width));
             strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
@@ -490,7 +491,7 @@ sealed class MainWindow : LinkdropWindow {
             var generalTab=new SectionButton("Preferences");var depTab=new SectionButton("Dependencies");var aboutTab=new SectionButton("About");
             strip.Controls.Add(generalTab,0,0);strip.Controls.Add(depTab,1,0);strip.Controls.Add(aboutTab,2,0);
             strip.Paint+=(a,b)=>{using(var pen=new Pen(UiTheme.Track))b.Graphics.DrawLine(pen,0,strip.Height-1,strip.Width,strip.Height-1);};shell.Controls.Add(strip,0,0);
-            var pages=new Panel{Dock=DockStyle.Fill,Margin=new Padding(0,10,0,8),BorderStyle=BorderStyle.None};shell.Controls.Add(pages,0,1);
+            var pages=new Panel{Dock=DockStyle.Fill,Margin=new Padding(0,16,0,12),BorderStyle=BorderStyle.None};shell.Controls.Add(pages,0,1);
             var general=new SettingsPage();
             var about=new SettingsPage();
             pages.Controls.Add(general);pages.Controls.Add(about);pages.Controls.Add(dependencies);
@@ -503,12 +504,12 @@ sealed class MainWindow : LinkdropWindow {
             showSection(initialTab);
             d.FormClosing+=(a,b)=>{if(dependencies.Changing){b.Cancel=true;showSection(1);}};
             var theme=new RoundedCombo{AccessibleName="Appearance"};SetupCombo(theme,new[]{"System","Light","Dark"});theme.SelectedIndex=(int)UiTheme.Mode;
-            var releases=new RoundedButton();StyleButton(releases,"View GitHub releases…",false);releases.Height=36;
+            var releases=new RoundedButton();StyleButton(releases,"View GitHub releases…",false);releases.Height=32;
             about.SetBody(StackSections(SectionTitle("Linkdrop "+AppVersion+"  ·  Windows preview",false),
-                SettingRow("Linkdrop updates","Check GitHub for newer versions.",releases),
+                SettingRow("Linkdrop updates","Check GitHub for newer versions.",releases,174),
                 SectionTitle("Licence",true),new Label{Text="GNU General Public License v3.0 or later",AutoSize=true}));
             releases.Click+=(a,b)=>{try{using(var launched=Process.Start(new ProcessStartInfo("https://github.com/divemost/divemost-linkdrop/releases"){UseShellExecute=true})){} }catch{MessageBox.Show(d,"Could not open GitHub releases.");}};
-            var t=PreferenceGroup(48,42,42,42,62,84,40,32,42);
+            var t=PreferenceGroup(0,42,42,42,0,0,40,32,42);
             var intro=LabelOf("Downloads start anonymously. Choose a sign-in method for YouTube videos that require an account.",10,false);
             intro.AutoEllipsis=false;t.Controls.Add(intro,0,0);
             var method=new RoundedCombo{AccessibleName="Sign-in method"};
@@ -519,7 +520,7 @@ sealed class MainWindow : LinkdropWindow {
             var profileLabel=LabelOf("Browser profile",10,true);
             var profile=new RoundedCombo{AccessibleName="Browser profile",DropDownWidth=320};SetupCombo(profile,new string[0]);var pick=new RoundedButton();StyleButton(pick,"Browse...",false);
             var fileLabel=LabelOf("No cookie file selected",9,false);fileLabel.BackColor=UiTheme.Background;fileLabel.ForeColor=UiTheme.Text;
-            var profileRow=new TableLayoutPanel{Dock=DockStyle.Fill,Margin=new Padding(0),ColumnCount=2,RowCount=1};profileRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));profileRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,108));profileRow.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            var profileRow=new TableLayoutPanel{Dock=DockStyle.Fill,Margin=new Padding(0),ColumnCount=2,RowCount=1};profileRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));profileRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,104));profileRow.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             // Exactly one control occupies the left cell at a time; the button owns its own column.
             profileRow.Controls.Add(profile,0,0);profileRow.Controls.Add(pick,1,0);
             var profileLine=PreferenceLine(profileLabel,profileRow);t.Controls.Add(profileLine,0,3);
@@ -531,8 +532,8 @@ sealed class MainWindow : LinkdropWindow {
             var testLink=new TextBox{AccessibleName="Direct YouTube video link",Text=first};
             var testHint=LabelOf("",10,false);UiTheme.Role(testHint,"muted");
             var test=new RoundedButton();StyleButton(test,"Save and test access",false);
-            t.Controls.Add(testHint,0,7);t.Controls.Add(Line(new RoundedField(testLink),test,190),0,8);
-            var at=PreferenceGroup(34,42,34,34,42,42,54,32,42);
+            t.Controls.Add(testHint,0,7);t.Controls.Add(Line(new RoundedField(testLink),test,174),0,8);
+            var at=PreferenceGroup(0,42,34,34,42,42,0,32,42);
             var explanation=LabelOf("Leave these settings unchanged unless you need to troubleshoot.",10,false);
             explanation.AutoEllipsis=false;at.Controls.Add(explanation,0,0);
             var c=new RoundedCombo{AccessibleName="Player client"};SetupCombo(c,ClientLabels);c.SelectedIndex=Math.Max(0,Array.IndexOf(ClientIds,selectedClient));
@@ -548,24 +549,33 @@ sealed class MainWindow : LinkdropWindow {
             var formatLink=new TextBox{AccessibleName="Video link for format inspection",Text=first};
             var formatHint=LabelOf("",10,false);UiTheme.Role(formatHint,"muted");
             var inspectHere=new RoundedButton();StyleButton(inspectHere,"List available formats",false);
-            at.Controls.Add(formatHint,0,7);at.Controls.Add(Line(new RoundedField(formatLink),inspectHere,190),0,8);
+            at.Controls.Add(formatHint,0,7);at.Controls.Add(Line(new RoundedField(formatLink),inspectHere,174),0,8);
             general.SetBody(StackSections(SectionTitle("General",false),SettingRow("Appearance","Choose the colour theme.",theme),
                 SectionTitle("Cookies && sign-in",true),t,SectionTitle("Advanced",true),at));
             var ok=new RoundedButton();StyleButton(ok,"Save",true);
             var back=new RoundedButton{DialogResult=DialogResult.Cancel};StyleButton(back,"Cancel",false);
-            var dialogActions=Line(new Panel(),Line(back,ok,122),236);
-            ok.Margin=new Padding(8,3,0,4);
-            dialogActions.Padding=new Padding(0,9,0,0);dialogActions.Margin=new Padding(0,0,18,0);dialogActions.Paint+=(a,b)=>{using(var pen=new Pen(UiTheme.Track))b.Graphics.DrawLine(pen,0,0,dialogActions.Width,0);};shell.Controls.Add(dialogActions,0,2);d.AcceptButton=ok;d.CancelButton=back;
+            var dialogActions=Line(new Panel(),Line(back,ok,104),200);
+            back.Margin=Padding.Empty;
+            ok.Margin=new Padding(8,0,0,0);
+            dialogActions.Padding=new Padding(0,16,0,0);dialogActions.Margin=new Padding(0,0,SettingsPage.RightInset,0);dialogActions.Paint+=(a,b)=>{using(var pen=new Pen(UiTheme.Track))b.Graphics.DrawLine(pen,0,0,dialogActions.Width,0);};shell.Controls.Add(dialogActions,0,2);d.AcceptButton=ok;d.CancelButton=back;
             foreach(var combo in new[]{method,browser,profile,c,vc,ac})combo.Margin=new Padding(0,3,0,3);
-            help.Margin=new Padding(0,3,0,3);
+            help.Dock=DockStyle.None;help.Anchor=AnchorStyles.Left;help.Size=new Size(184,32);help.Margin=Padding.Empty;
+            test.Margin=inspectHere.Margin=new Padding(6,5,0,5);
             pick.Margin=new Padding(8,3,0,3);profile.Margin=new Padding(0,3,0,3);
             pick.Dock=DockStyle.None;pick.Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right;
             Action alignProfile=delegate{int h=profile.Height;if(h<12)h=profile.PreferredHeight;if(h>0&&pick.Height!=h)pick.Height=h;};
             profile.SizeChanged+=(a,b)=>alignProfile();profileRow.Layout+=(a,b)=>alignProfile();alignProfile();
-            intro.TextAlign=ContentAlignment.TopLeft;explanation.TextAlign=ContentAlignment.TopLeft;
-            validation.TextAlign=ContentAlignment.TopLeft;validation.Padding=new Padding(0,8,0,0);
-            note.TextAlign=ContentAlignment.TopLeft;note.Padding=new Padding(0,4,0,0);
-            codecHelp.TextAlign=ContentAlignment.TopLeft;codecHelp.Padding=new Padding(0,7,0,0);UiTheme.Role(codecHelp,"muted");
+            foreach(var text in new[]{intro,explanation,validation,note,codecHelp}){
+                text.AutoSize=true;text.TextAlign=ContentAlignment.TopLeft;
+                // Include wrapping in the group's preferred height before the
+                // outer stack positions the next section.
+                text.Parent.SizeChanged+=(a,b)=>{
+                    int width=((Control)a).ClientSize.Width;
+                    if(width>0&&text.MaximumSize.Width!=width)text.MaximumSize=new Size(width,0);
+                };
+                text.Padding=new Padding(0,text==intro||text==explanation?0:8,0,12);
+            }
+            UiTheme.Role(codecHelp,"muted");
             // A missing saved profile stays unavailable until an explicit selection.
             string chosen=cookieFile;bool doTest=false,doInspect=false;
             bool browsersLoaded=false;
@@ -608,9 +618,11 @@ sealed class MainWindow : LinkdropWindow {
                 browserLine.Visible=useBrowser;browser.Enabled=browser.Items.Count>0;profileLine.Visible=useBrowser||useFile;
                 // Collapsed fields must not remain in the tab order.
                 bool signIn=useBrowser||useFile;
-                int[] heights={useBrowser?42:0,signIn?42:0,signIn?62:0,
-                    useBrowser?(browser.Items.Count>0?84:42):useFile?62:0,useFile?40:0,signIn?32:0,signIn?42:0};
-                for(int i=0;i<heights.Length;i++)t.RowStyles[i+2].Height=heights[i]*signScale;
+                t.RowStyles[2].Height=useBrowser?42*signScale:0;
+                t.RowStyles[3].Height=signIn?42*signScale:0;
+                t.RowStyles[6].Height=useFile?40*signScale:0;
+                t.RowStyles[7].Height=signIn?32*signScale:0;
+                t.RowStyles[8].Height=signIn?42*signScale:0;
                 help.Visible=useFile;pick.Enabled=useFile||browser.SelectedItem!=null;
                 validation.Visible=note.Visible=testHint.Visible=test.Parent.Visible=signIn;
                 checks();
@@ -645,7 +657,7 @@ sealed class MainWindow : LinkdropWindow {
             test.Click+=(a,b)=>{if(test.Enabled&&commit()){checkUrl=CheckLink(testLink.Text);doTest=true;d.DialogResult=DialogResult.OK;}};
             inspectHere.Click+=(a,b)=>{if(inspectHere.Enabled){checkUrl=CheckLink(formatLink.Text);doInspect=true;d.DialogResult=DialogResult.OK;}};
             method.SelectedIndex=browserSpec!=null?2:cookieFile!=null?1:0;refresh();UiTheme.Apply(d);
-            d.Load+=(a,b)=>{signScale=t.RowStyles[0].Height/48f;refresh();var work=Screen.FromControl(this).WorkingArea;int w=Math.Min(d.Width,Math.Max(1,work.Width-24));int h=Math.Min(d.Height,Math.Max(1,work.Height-24));if(d.Width!=w||d.Height!=h)d.Size=new Size(w,h);};
+            d.Load+=(a,b)=>{signScale=t.RowStyles[1].Height/42f;refresh();var work=Screen.FromControl(this).WorkingArea;int w=Math.Min(d.Width,Math.Max(1,work.Width-24));int h=Math.Min(d.Height,Math.Max(1,work.Height-24));if(d.Width!=w||d.Height!=h)d.Size=new Size(w,h);};
             var wheel=new SettingsWheel(d,()=>general.Visible?general:about.Visible?about:dependencies.Page);
             Application.AddMessageFilter(wheel);
             dependencies.Changed+=checks;

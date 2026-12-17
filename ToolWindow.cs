@@ -46,16 +46,17 @@ sealed class ToolWindow : Panel {
     public ToolWindow(Form owner){
         this.owner=owner;
         Font=owner.Font;Dock=DockStyle.Fill;Visible=false;DownloaderPending=LocalPending=true;
-        var top=new TableLayoutPanel{Dock=DockStyle.Top,Height=46,ColumnCount=3,RowCount=1,Margin=Padding.Empty};
+        var top=new TableLayoutPanel{Dock=DockStyle.Top,Height=44,ColumnCount=3,RowCount=1,Margin=Padding.Empty};
         top.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-        top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,120));
-        top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,130));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,104));
+        top.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,116));
         top.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         summary.Dock=DockStyle.Fill;summary.TextAlign=ContentAlignment.MiddleLeft;summary.AutoEllipsis=true;
         refresh.Text="Check again";refresh.Dock=DockStyle.Fill;refresh.Click+=(s,e)=>Scan();
         updateAll.Text="Update all";updateAll.Dock=DockStyle.Fill;updateAll.Click+=(s,e)=>UpdateAll();
         top.Controls.Add(summary,0,0);top.Controls.Add(updateAll,1,0);top.Controls.Add(refresh,2,0);
-        top.Padding=new Padding(0,0,18,0);
+        updateAll.Margin=refresh.Margin=new Padding(8,2,0,10);
+        top.Padding=new Padding(0,0,SettingsPage.RightInset,0);
         Controls.Add(Page);Controls.Add(top);
         var root=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=1,RowCount=10};
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
