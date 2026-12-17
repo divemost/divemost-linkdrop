@@ -36,16 +36,17 @@ jobs:
           $tools = Join-Path $env:UI_TEST_DIR 'tools'
           $test = Join-Path $env:UI_TEST_DIR 'StartupTest.exe'
           New-Item -ItemType Directory -Path $tools,'bin/screenshots' -Force | Out-Null
-          & $csc /nologo /codepage:65001 /target:exe /main:StartupTest "/out:$test" /win32icon:Linkdrop.ico /resource:Linkdrop.png,Linkdrop.logo.png @refs @src tests/StartupTest.cs
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $compilerOutput = & $csc /nologo /codepage:65001 /target:exe /main:StartupTest "/out:$test" /win32icon:Linkdrop.ico /resource:Linkdrop.png,Linkdrop.logo.png @refs @src tests\StartupTest.cs 2>&1
+          if ($LASTEXITCODE -ne 0) { Write-Host "::error::Startup test compilation failed $compilerOutput"; exit 1 }
           foreach ($tool in 'yt-dlp','ffmpeg','ffprobe','node','deno','winget') {
             Copy-Item $test (Join-Path $tools "$tool.exe")
           }
           foreach ($case in 'startup','cancel','missing','queue') {
             $env:SCENARIO = $case
             Write-Host "Testing startup ($case)"
-            & $test
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $result = & $test 2>&1
+            if ($LASTEXITCODE -ne 0) { Write-Host "::error::Startup test failed ($case) $result"; exit 1 }
+            $result
           }
       - name: Save startup screenshots
         if: always()
