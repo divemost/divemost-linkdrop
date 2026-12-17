@@ -2,6 +2,9 @@
 
 ## 0.24.1 — Windows prerelease
 
+- Integrated the Windows title controls and a lighter Settings gear into the main window. The taskbar uses the Linkdrop icon.
+- Grouped preferences on one page. Dependencies shows the background check and a manual refresh. About links to Linkdrop updates.
+- Made Deno and Node.js optional. Access tests and anonymous format listings need only yt-dlp and an appropriate video link.
 - New per-user Windows installer (no admin rights) with Start menu entry, optional desktop shortcut and uninstaller; app settings are kept unless removal is chosen.
 - Status explanation sits directly under the status line again; Cancel / Download stay the last row.
 - The window shrinks back when the explanation clears instead of leaving an empty band.

@@ -1,14 +1,15 @@
 # Linkdrop
 
-Lightweight desktop video and audio downloader powered by yt-dlp, FFmpeg and Deno. Windows preview, with a Rust/Iced cross-platform port planned on `feat/rust-port`.
+Lightweight desktop video and audio downloader powered by yt-dlp and FFmpeg. Windows preview, with a Rust/Iced cross-platform port planned on `feat/rust-port`.
 
 ## Windows preview (0.24.1)
 
 - Native WinForms interface; no web runtime or separate .NET SDK needed.
 - Single and sequential batch downloads, audio/video formats and quality selection.
 - Optional YouTube sign-in, used only after an eligible anonymous attempt fails or an explicit test.
-- First-run dependency setup and background dependency checks. Dependencies are obtained separately via WinGet.
-- One running instance per Windows user/session. Settings contains appearance and dependency management.
+- One background check per launch. **Settings → Dependencies** shows the results, a **Check again** button and WinGet actions.
+- Deno 2.3+ and Node.js 22+ are optional alternatives for sites that require JavaScript.
+- One running instance per Windows user/session. Settings groups General, Cookies & sign-in and Advanced under Preferences. About links to GitHub releases.
 
 Download only media you have permission to save. Site compatibility depends on yt-dlp; DRM-protected media is not supported.
 

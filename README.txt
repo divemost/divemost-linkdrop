@@ -5,7 +5,7 @@ INSTALL (RECOMMENDED)
 - Run Linkdrop-0.24.1-Windows-Setup.exe. It installs for your Windows account
   only, into %LOCALAPPDATA%\Programs\Linkdrop, with no administrator prompt,
   and adds Linkdrop to the Start menu (desktop shortcut optional).
-- The preview is not code-signed; SmartScreen may ask you to confirm.
+- The preview is unsigned. SmartScreen may ask you to confirm.
   Compare the file with SHA256SUMS.txt from the release first.
 - Installing a newer version over an existing one keeps your settings.
 - Uninstall from Settings > Apps. Your settings, saved sign-in choice and
@@ -18,16 +18,17 @@ BUILD AND RUN (ZIP OR SOURCE)
 2. For a compiled release, double-click Linkdrop.exe. If building from source,
    double-click Build Linkdrop.cmd; it uses the Windows .NET Framework 4.x
    C# compiler. No Python or separate SDK needed.
-3. On first launch, setup verifies the required tools. If any are missing or
-   unusable, choose Install dependencies. Linkdrop cannot open until all tools
-   work. Closing setup exits Linkdrop. Installation requires confirmation.
-   Subsequent launches open the main window and check tools in the background.
-   Downloads are disabled until readiness is verified.
+3. Linkdrop checks installed tools in the background on every launch.
+   You can paste links and adjust preferences while the check runs. Open
+   Settings > Dependencies to install or repair missing tools with WinGet.
+   Each installation requires confirmation.
 4. Afterwards, double-click Linkdrop.exe. The source and build script are not
    needed to run it. The EXE still needs the required tools and .NET Framework.
 
 TOOL MANAGEMENT
-- yt-dlp, FFmpeg (including ffprobe), Deno (2.3.0 or newer).
+- Downloads require yt-dlp and FFmpeg with FFprobe.
+- Some YouTube videos also need a JavaScript runtime. Deno 2.3.0 or newer
+  is preferred. Node.js 22 or newer works as an alternative. Both are optional.
 - The active executables are discovered in an optional tools subfolder,
   WinGet links and the user/system PATH. The tool log shows their locations.
 - WinGet checks installed packages and available updates from the winget source.
@@ -40,21 +41,21 @@ TOOL MANAGEMENT
   Local/unmatched FFmpeg and Deno builds may need manual updates. The app links
   to their download pages. A WinGet package match does not prove that the
   executable found on PATH is the same installation; check the logged path.
-- First launch uses setup; subsequent launches verify local readiness in the
-  background. The main window checks update status
-  on worker threads. Settings > General includes Manage dependencies. A popup
-  appears only when a catalog check confirms available updates, after active operations finish.
-- The manual manager remains open during checks/installations. Check again
-  reruns the tests. Closing the manager refreshes the main-window status.
+- Settings > Dependencies shows the latest results, including checks in
+  progress. Opening the tab or reopening Settings reuses the same results.
+  Select Check again at the top to refresh. Tool changes are verified after
+  installation. Linkdrop checks for WinGet updates in the background.
+- Settings > About shows the app version and links to GitHub releases.
 - If WinGet is missing, install Microsoft App Installer or place trusted tools
   in the tools subfolder (including ffprobe.exe alongside ffmpeg.exe).
 
 DOWNLOAD
 Paste an HTTP or HTTPS media link from a supported website. Choose video + audio, video only, or audio
 only; select a container or audio format, quality and destination. Download.
-Settings (gear) > Advanced > Inspect available formats shows available stream
-IDs, codecs and resolutions in Download details;
-it does not download media and does not change the selected quality settings.
+Under Settings > Preferences > Advanced, enter one video link and select
+List available formats. This anonymous check uses yt-dlp and the saved
+preferences. It shows stream IDs, codecs and resolutions in Download details
+without downloading the video or saving changes in Settings.
 MP4 selects MP4 video and M4A audio streams where available. It does not
 transcode to H.264. MKV offers broader codec compatibility. Video only requires
 an actual video-only stream. Resolution choices are ceilings, not guarantees.
@@ -73,7 +74,7 @@ anonymous mode only. Client selection is not age verification. YouTube can
 still require authentication; no fake age or guaranteed bypass is implemented.
 
 COOKIE EXPORT GUIDE
-Open Settings (gear) > YouTube sign-in > How to export cookies to see this guide in the app.
+Open Settings > Preferences > Cookies & sign-in > Use an exported cookie file > How to export cookies to see this guide in the app.
 
 Chrome / Edge / Helium / Brave:
 https://chromewebstore.google.com/detail/get-cookiestxt-locally/cclelndahbckbenkjhflpdbgdldlbecc
@@ -92,7 +93,7 @@ https://addons.mozilla.org/en-US/firefox/addon/cookies-txt/
 
 5. Close the private window without signing out. Do not reuse the exported browser session.
 
-6. In Linkdrop, open Settings (gear) > YouTube sign-in, select the exported file, check the validation result, then click Save. Leave Player client on Automatic unless troubleshooting. The file location is remembered; it is used only for a sign-in retry or explicit connection test.
+6. In Linkdrop, open Settings > Preferences > Cookies & sign-in, select the exported file, check the validation result, then click Save. Leave Player client on Automatic unless troubleshooting. The file location is remembered; it is used only for a sign-in retry or explicit connection test.
 
 If the export is empty, check the extension's private-window and site permissions. If authentication is rejected, verify your account can access the video and export a fresh file. There is no fixed renewal schedule.
 
@@ -104,13 +105,13 @@ https://github.com/yt-dlp/yt-dlp/wiki/Extractors#exporting-youtube-cookies
 BROWSER SESSION AUTHENTICATION
 1. Sign in to YouTube in your own dedicated browser profile. Confirm the
    intended video can be viewed using that account.
-2. Paste the video link in Linkdrop. Open Settings (gear) > YouTube sign-in and choose Use my browser
-   session under Authentication. Select a detected browser and profile, or use
+2. Paste the video link in Linkdrop. Open Settings > Preferences > Cookies & sign-in and choose
+   Use my browser. Select a detected browser and profile, or use
    Browse to select the profile directory containing the cookie store.
-3. Read the privacy warning and choose Save or Save and test connection.
-   Saving the browser selection authorizes access for this app session; there
-   is no separate permission checkbox. The test only checks whether metadata
-   is accessible; a successful test is not a guarantee of a download.
+3. Read the privacy warning and choose Save. To check a specific video,
+   enter one direct YouTube video link and choose Save and test access.
+   This uses yt-dlp and your selected profile to check video metadata.
+   Public videos may work even when signed out. The test downloads no media.
 4. yt-dlp reads the selected profile cookie store on demand; this may include
    cookies for other websites. Linkdrop does not export a cookie file or retain
    cookie values in its preferences. Only the method and browser/profile path are saved.
