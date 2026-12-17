@@ -46,18 +46,15 @@ pub(crate) fn sibling_ffprobe(ffmpeg: &Path) -> Option<PathBuf> {
 }
 
 fn is_executable(p: &Path) -> bool {
-    if !p.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         p.metadata()
-            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     }
     #[cfg(not(unix))]
     {
-        true
+        p.is_file()
     }
 }
 fn paths_from(value: std::ffi::OsString, dirs: &mut Vec<PathBuf>) {
