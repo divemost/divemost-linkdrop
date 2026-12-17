@@ -1,0 +1,24 @@
+name: Confirm anonymous GitHub downloads for the Rust beta
+on:
+  push:
+    branches: [release/rust-0.25.0-beta.1]
+    paths: [.github/workflows/check-anonymous-downloads.yml]
+permissions: {}
+jobs:
+  public:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Fetch all release files over HTTPS without a GitHub token
+        run: |
+          set -euo pipefail
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/v0.25.0-beta.1"
+          download() {
+            curl --fail --silent --show-error --location --retry 4 --retry-all-errors --proto '=https' --proto-redir '=https' --output "$1" "$base/$1"
+          }
+          download SHA256SUMS.txt
+          echo "3e9ccd739206fb02f720a4bdb8c18e73c0a24524299a32521646f131616fd96f  SHA256SUMS.txt" | sha256sum -c
+          while read -r hash file; do
+            download "$file" || { echo "::error::Failed download $file"; exit 1; }
+          done < SHA256SUMS.txt
+          sha256sum --strict -c SHA256SUMS.txt
