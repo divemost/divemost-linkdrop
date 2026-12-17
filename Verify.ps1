@@ -3,9 +3,15 @@ Set-Location $PSScriptRoot
 $log = Join-Path $PSScriptRoot 'result.txt'
 try {
     "Starting as $([Security.Principal.WindowsIdentity]::GetCurrent().Name)" | Set-Content $log
-    $env:LOCALAPPDATA = [Environment]::GetFolderPath('LocalApplicationData')
-    $env:APPDATA = [Environment]::GetFolderPath('ApplicationData')
-    $env:USERPROFILE = [Environment]::GetFolderPath('UserProfile')
+    $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $env:USERPROFILE = (Get-ItemProperty "HKLM:\Software\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid").ProfileImagePath
+    $env:LOCALAPPDATA = "$env:USERPROFILE\AppData\Local"
+    $env:APPDATA = "$env:USERPROFILE\AppData\Roaming"
+    $env:USERNAME = 'LinkdropTest'
+    $env:HOMEPATH = $env:USERPROFILE.Substring(2)
+    $env:PATH = [Environment]::GetEnvironmentVariable('Path','Machine')
+    $env:PSModulePath = "$PSHOME\Modules"
+    "$env:USERPROFILE" | Add-Content $log
     $env:TEMP = "$env:LOCALAPPDATA\Temp"
     $env:TMP = $env:TEMP
     $null = New-Item -ItemType Directory -Force $env:TEMP
