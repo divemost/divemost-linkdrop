@@ -28,3 +28,18 @@ jobs:
           $exe = "$env:LOCALAPPDATA\Programs\Linkdrop\Linkdrop.exe"
           if ((Get-FileHash $exe).Hash -ne (Get-FileHash Linkdrop.exe).Hash) { throw 'Unexpected installed file' }
           ./Start-WindowsPreview.ps1 -Path $exe
+      - name: Identify missing .NET types on the isolated runner
+        if: failure()
+        shell: powershell
+        run: |
+          $bin = [Reflection.Assembly]::LoadFile((Resolve-Path Linkdrop.exe).Path)
+          try { $null = $bin.GetTypes() } catch {
+            foreach ($errorInfo in $_.Exception.GetBaseException().LoaderExceptions) { Write-Host "::notice::$($errorInfo.Message)" }
+          }
+          try {
+            $form = $bin.CreateInstance("MainWindow")
+            $form.Dispose()
+          } catch {
+            $cause = $_.Exception.GetBaseException()
+            Write-Host "::error::$($cause.GetType().FullName) $($cause.Message)"
+          }
