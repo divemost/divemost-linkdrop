@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System;
 using System.IO;
+using System.Drawing;
 using System.Text;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -65,6 +66,12 @@ static class RegressionTests {
             var output=new OperationOutput();output.Add("ERROR: [youtube] Sign in to confirm your age");for(int i=0;i<5000;i++)output.Add(new string('x',1000));var lines=output.Drain(Int32.MaxValue);Check(lines.Length<=2049&&lines.Sum(x=>x.Length)<530000,"Bounded log buffer");Check(output.Outcome.AuthRequired,"Dropped display lines retain retry classification");Check(output.Drain(20).Length==0,"Queue drains completely");Check(!output.WaitForDrain(1),"Missing EOF has bounded wait");output.Receive(null,true);output.Receive(null,false);Check(output.WaitForDrain(1),"Both EOF markers complete the drain");
             var size=new System.Drawing.Size(840,540);
             var border=new System.Windows.Forms.Padding(5,46,5,5);
+            Check(MainWindow.MaximizeBounds(new Rectangle(0,0,1920,1080),new Rectangle(0,0,1920,1032))==
+                new Rectangle(0,0,1920,1032),"Maximize leaves the bottom taskbar visible");
+            Check(MainWindow.MaximizeBounds(new Rectangle(-1600,0,1600,900),new Rectangle(-1552,0,1552,900))==
+                new Rectangle(48,0,1552,900),"Left taskbar uses monitor-relative coordinates");
+            Check(MainWindow.MaximizeBounds(new Rectangle(0,-1200,1920,1200),new Rectangle(0,-1160,1920,1160))==
+                new Rectangle(0,40,1920,1160),"Top taskbar on a display above the primary");
             Check(MainWindow.FrameHit(new System.Drawing.Point(20,25),size,border,false)==2,"Drag the integrated title");
             Check(MainWindow.FrameHit(new System.Drawing.Point(839,2),size,border,false)==14,"Resize from the top right");
             Check(MainWindow.FrameHit(new System.Drawing.Point(1,330),size,border,true)==1,"No resize when maximized");

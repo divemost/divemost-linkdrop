@@ -2,6 +2,35 @@
 # Exercise the real entry point, including the process lock and native window.
 param([Parameter(Mandatory)][string]$Path)
 $ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+if (-not ('LinkdropWindowTest' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class LinkdropWindowTest {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct Rect { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int command);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
+}
+'@
+}
+function Test-WindowState([IntPtr] $Window, [bool] $Maximized) {
+    $work = [System.Windows.Forms.Screen]::FromHandle($Window).WorkingArea
+    $command = if ($Maximized) { 3 } else { 9 } # SW_MAXIMIZE / SW_RESTORE
+    $null = [LinkdropWindowTest]::ShowWindowAsync($Window, $command)
+    $rect = [LinkdropWindowTest+Rect]::new()
+    for ($i = 0; $i -lt 50; $i++) {
+        Start-Sleep -Milliseconds 100
+        if ([LinkdropWindowTest]::IsZoomed($Window) -ne $Maximized) { continue }
+        if (![LinkdropWindowTest]::GetWindowRect($Window, [ref]$rect)) { continue }
+        if (!$Maximized) { return }
+        if ($rect.Left -eq $work.Left -and $rect.Top -eq $work.Top -and
+            $rect.Right -eq $work.Right -and $rect.Bottom -eq $work.Bottom) { return }
+    }
+    throw "Maximized=$Maximized, work area $work, window edges $($rect.Left),$($rect.Top),$($rect.Right),$($rect.Bottom)"
+}
 $start = Get-Date
 $process = Start-Process -FilePath (Resolve-Path $Path).Path -PassThru
 try {
@@ -19,6 +48,8 @@ try {
         }
         if ((Get-Date) -ge $deadline) { throw "No responsive Linkdrop window. Title '$($process.MainWindowTitle)'" }
     } while ($true)
+    Test-WindowState $process.MainWindowHandle $true
+    Test-WindowState $process.MainWindowHandle $false
     if (!$process.CloseMainWindow() -or !$process.WaitForExit(15000)) { throw 'Window did not close normally' }
     if ($process.ExitCode -ne 0) { throw "Exit code $($process.ExitCode)" }
     Write-Host "Passed Windows launch and shutdown for $Path"

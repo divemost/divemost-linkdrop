@@ -169,9 +169,17 @@ sealed class MainWindow : LinkdropWindow {
     readonly CaptionButton maximize=new CaptionButton("Maximize");
     readonly Font titleFont=new Font("Segoe UI",13f,FontStyle.Bold);
     Image logo;
-    const int WM_NCCALCSIZE=0x83,WM_NCHITTEST=0x84;
+    const int WM_GETMINMAXINFO=0x24,WM_NCCALCSIZE=0x83,WM_NCHITTEST=0x84;
     const int WS_SYSMENU=0x80000,WS_THICKFRAME=0x40000,WS_MINIMIZEBOX=0x20000,WS_MAXIMIZEBOX=0x10000;
-    [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr window);
+    [StructLayout(LayoutKind.Sequential)]
+    struct MinMaxInfo {
+        public Point Reserved,MaxSize,MaxPosition,MinTrackSize,MaxTrackSize;
+    }
+    internal static Rectangle MaximizeBounds(Rectangle monitor,Rectangle work){
+        // MINMAXINFO takes a monitor-relative position, including on monitors
+        // to the left of or above the primary display.
+        return new Rectangle(work.Left-monitor.Left,work.Top-monitor.Top,work.Width,work.Height);
+    }
 
     [DllImport("user32.dll",EntryPoint="SendMessageW")]
     static extern IntPtr SendMessage(IntPtr hwnd,int message,IntPtr wParam,IntPtr lParam);
@@ -196,13 +204,20 @@ sealed class MainWindow : LinkdropWindow {
         }
     }
     protected override void WndProc(ref Message m){
+        if(m.Msg==WM_GETMINMAXINFO&&Environment.OSVersion.Platform==PlatformID.Win32NT){
+            // Preserve WinForms tracking limits. Constrain the actual window, not
+            // just its client RECT, so no unpainted frame covers the taskbar.
+            base.WndProc(ref m);
+            var screen=Screen.FromHandle(m.HWnd);
+            Rectangle bounds=MaximizeBounds(screen.Bounds,screen.WorkingArea);
+            var info=(MinMaxInfo)Marshal.PtrToStructure(m.LParam,typeof(MinMaxInfo));
+            info.MaxPosition=bounds.Location;
+            info.MaxSize=new Point(bounds.Width,bounds.Height);
+            Marshal.StructureToPtr(info,m.LParam,false);
+            m.Result=IntPtr.Zero;return;
+        }
         if(m.Msg==WM_NCCALCSIZE&&Environment.OSVersion.Platform==PlatformID.Win32NT){
-            // The first RECT is the new client area for both forms of this message.
-            if(IsZoomed(m.HWnd)){
-                Rectangle area=Screen.FromHandle(m.HWnd).WorkingArea;
-                Marshal.WriteInt32(m.LParam,0,area.Left);Marshal.WriteInt32(m.LParam,4,area.Top);
-                Marshal.WriteInt32(m.LParam,8,area.Right);Marshal.WriteInt32(m.LParam,12,area.Bottom);
-            }
+            // The custom title bar fills the window in both states.
             m.Result=IntPtr.Zero;return;
         }
         if(m.Msg==WM_NCHITTEST){
