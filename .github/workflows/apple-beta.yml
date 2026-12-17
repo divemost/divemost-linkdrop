@@ -1,0 +1,68 @@
+name: Apple Silicon Beta 1 on macOS 15
+on:
+  push:
+    branches: [release/rust-0.25.0-beta.1]
+    paths: [.github/workflows/apple-beta.yml]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: a99423a6e17ce9ef908aaceecdb8a526c44b35a3
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_PROFILE_RELEASE_STRIP: debuginfo
+  MACOSX_DEPLOYMENT_TARGET: '13.0'
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-15, arch: arm64, name: macOS-Apple-Silicon}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      ARCH: ${{ matrix.arch }}
+      BASE: Linkdrop-0.25.0-beta.1-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - name: Verify source and target
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(uname -m)" = "$ARCH"
+          rustup toolchain install 1.100.1 --profile minimal
+      - name: Compile the locked Rust workspace
+        run: |
+          cargo +1.100.1 build --release --locked --manifest-path rust/Cargo.toml -p linkdrop-desktop
+          mkdir assets
+      - name: Package, extract and launch the signed Mac app
+        if: runner.os == 'macOS'
+        run: |
+          LC_ALL=C grep -aqF '0.25.0-beta.1' rust/target/release/Linkdrop
+          python3 rust/scripts/package_macos.py rust/target/release/Linkdrop mac --arch "$ARCH"
+          mv mac/*.zip "assets/$BASE.zip"
+          ditto -x -k "assets/$BASE.zip" checked
+          app="$PWD/checked/Linkdrop.app"
+          test "$(plutil -extract LinkdropVersion raw "$app/Contents/Info.plist")" = 0.25.0-beta.1
+          codesign --verify --strict --verbose=2 "$app"
+          test "$(lipo -archs "$app/Contents/MacOS/Linkdrop")" = "$ARCH"
+          test -s "$app/Contents/Resources/Linkdrop.icns"
+          otool -L "$app/Contents/MacOS/Linkdrop"
+          "$app/Contents/MacOS/Linkdrop" >app.log 2>&1 &
+          pid=$!
+          sleep 8
+          if ! kill -0 "$pid"; then cat app.log; echo "::error::Linkdrop exited during launch"; exit 1; fi
+          kill -TERM "$pid"
+          wait "$pid" || true
+      - name: Record verified packages
+        run: |
+          cd assets
+          shasum -a 256 ./* | while read -r hash file; do echo "::notice::$hash  $file"; done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ matrix.name }}
+          path: assets/*
+          compression-level: 0
+          if-no-files-found: error
