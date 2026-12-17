@@ -39,22 +39,26 @@ jobs:
           using System;
           using System.Runtime.InteropServices;
           public static class DesktopTest {
-              [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+              [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hwnd,System.Text.StringBuilder cls,int size);
               [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
               [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int command);
               [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(long p);
           }
           '@
           $covered = @()
-          foreach ($h in @([DesktopTest]::GetForegroundWindow(), [DesktopTest]::WindowFromPoint(([long]112 -shl 32) -bor 771))) {
+          for ($layer = 0; $layer -lt 4; $layer++) {
+            $h = [DesktopTest]::WindowFromPoint(([long]112 -shl 32) -bor 771)
             if (!$h -or $h -in $covered) { continue }
             [uint32]$owner = 0
             $null = [DesktopTest]::GetWindowThreadProcessId($h,[ref]$owner)
             $app = Get-Process -Id $owner -ErrorAction SilentlyContinue
-            if ($app.ProcessName -eq 'WWAHost') {
+            $class = [Text.StringBuilder]::new(128)
+            $null = [DesktopTest]::GetClassName($h,$class,128)
+            if ($app.ProcessName -eq 'WWAHost' -or ($app.ProcessName -eq 'explorer' -and $class.ToString() -eq 'UserOOBEWindowClass')) {
               $covered += $h
               $null = [DesktopTest]::ShowWindowAsync($h,6)
-              Write-Host "::notice::Minimized Windows welcome window for the UI test"
+              Write-Host "::notice::Minimized Windows welcome window $class for the UI test"
+              Start-Sleep -Milliseconds 800
             }
           }
           $user = 'LinkdropTest'
