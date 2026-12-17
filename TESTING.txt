@@ -1,0 +1,8 @@
+Linkdrop 0.24.1 Windows preview for PR #4
+Source 882635e541dab3ecacc46175c75aea9b92bc69b5
+https://github.com/divemost/divemost-linkdrop/actions/runs/50025556123
+
+This unsigned Windows build replaces the preview from fd10e94, which crashed on startup.
+Run Linkdrop.exe directly or run Linkdrop-0.24.1-Windows-Setup.exe to install.
+The binaries are added after checking launch, responsiveness and clean shutdown
+for the portable and installed copies on Windows. See SHA256SUMS.txt for hashes.
