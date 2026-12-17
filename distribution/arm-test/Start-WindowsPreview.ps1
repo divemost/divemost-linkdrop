@@ -28,6 +28,10 @@ public static class LinkdropWindowTest {
     [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point point);
     [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point point);
     [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint x,uint y,uint buttons,IntPtr extra);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hwnd,IntPtr order,int x,int y,int width,int height,uint flags);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hwnd, System.Text.StringBuilder cls, int size);
     [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr hwnd, int attr, out Rect rect, int size);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out Rect rect);
 }
@@ -65,7 +69,12 @@ function Test-Settings([IntPtr] $Window) {
     $width = $rect.Right
     $height = $rect.Bottom
     $dialog = [IntPtr]::Zero
+    # The hosted runner can cover the upper-left of the initial client area.
+    $null = [LinkdropWindowTest]::ShowWindowAsync($Window,9)
+    Start-Sleep -Milliseconds 400
+    $placed = [LinkdropWindowTest]::SetWindowPos($Window,-1, [int](($work.Width-$width)/2),[int](($work.Height-$height)/2),0,0,0x41)
     $null = [LinkdropWindowTest]::SetForegroundWindow($Window)
+    Start-Sleep -Milliseconds 500
     $pos = [LinkdropWindowTest+Point]::new()
     $cursor = [LinkdropWindowTest+Point]::new()
     $pos.X = $width - [int](161 * $scale)
@@ -79,6 +88,12 @@ function Test-Settings([IntPtr] $Window) {
             Start-Sleep -Milliseconds 250
             $null = [LinkdropWindowTest]::GetCursorPos([ref]$cursor)
             $target = [LinkdropWindowTest]::WindowFromPoint($cursor)
+            $cls = [System.Text.StringBuilder]::new(128)
+            $null = [LinkdropWindowTest]::GetClassName($target,$cls,128)
+            [uint32]$ownerPid = 0
+            $null = [LinkdropWindowTest]::GetWindowThreadProcessId($target,[ref]$ownerPid)
+            $other = Get-Process -Id $ownerPid -ErrorAction SilentlyContinue
+            Write-Host "Placement $placed, iconic $([LinkdropWindowTest]::IsIconic($Window)), pointer owner $($other.ProcessName) class $cls"
             Write-Host "Gear $($pos.X) $($pos.Y) hit $hit, move $moved to $($cursor.X) $($cursor.Y), target $target expected $Window"
             if ($method -eq 'cursor' -and $target -eq $Window -and $cursor.X -eq $pos.X -and $cursor.Y -eq $pos.Y) {
                 [LinkdropWindowTest]::mouse_event(2,0,0,0,0)
