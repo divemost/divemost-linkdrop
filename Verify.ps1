@@ -25,7 +25,7 @@ try {
     $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Linkdrop Rust.lnk'
     if (!(Test-Path $shortcut)) { throw "No Start menu shortcut at $shortcut" }
     if ((New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ne $exe) { throw 'Wrong shortcut target' }
-    if (Test-Path (Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Linkdrop Rust.lnk')) { throw 'Unrequested desktop link' }
+    if (Test-Path (Join-Path ([Environment]::GetFolderPath('DesktopDirectory', 'DoNotVerify')) 'Linkdrop Rust.lnk')) { throw 'Unrequested desktop link' }
     'Testing installed Linkdrop' | Add-Content $log
     ./Start-WindowsPreview.ps1 -Path $exe
     $uninstall = Start-Process -FilePath "$env:LOCALAPPDATA\Programs\Linkdrop Rust\Uninstall Linkdrop.exe" -ArgumentList '/S' -Wait -PassThru
