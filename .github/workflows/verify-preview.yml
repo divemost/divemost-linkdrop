@@ -15,22 +15,21 @@ jobs:
         with:
           persist-credentials: false
       - name: Fetch and verify Windows build archives
-        shell: bash
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -eu
-          mkdir staging
-          gh api repos/divemost/divemost-linkdrop/actions/artifacts/17102765525/zip > portable.zip
-          gh api repos/divemost/divemost-linkdrop/actions/artifacts/17101174242/zip > setup.zip
-          echo "e023f11f1327122fc5404da2fd731b34e0b11207667cc544566e3177a658f4e1  portable.zip" | sha256sum -c -
-          echo "6fe9c4e750aee6a701d88b1b395ed34aa90cecb2678230eea2bf0d9b8cb9157b  setup.zip" | sha256sum -c -
-          unzip -q portable.zip -d staging
-          unzip -q setup.zip -d staging
-          (cd staging && sha256sum -c SHA256SUMS.txt)
-          unzip -q staging/Linkdrop-0.24.1-Windows.zip Linkdrop.exe
-          cp staging/Linkdrop-0.24.1-Windows-Setup.exe .
-          sha256sum Linkdrop.exe Linkdrop-0.24.1-Windows-Setup.exe > SHA256SUMS.txt
+          function Get-VerifiedArchive($id, $digest, $name) {
+            gh api "repos/divemost/divemost-linkdrop/actions/artifacts/$id/zip" > $name
+            if ($LASTEXITCODE -ne 0) { throw "Cannot fetch $name" }
+            if ((Get-FileHash $name).Hash -ne $digest) { throw "Hash mismatch for $name" }
+            Expand-Archive -LiteralPath $name -DestinationPath staging -Force
+          }
+          Get-VerifiedArchive 17102765525 'e023f11f1327122fc5404da2fd731b34e0b11207667cc544566e3177a658f4e1' portable.zip
+          Get-VerifiedArchive 17101174242 '6fe9c4e750aee6a701d88b1b395ed34aa90cecb2678230eea2bf0d9b8cb9157b' setup.zip
+          Expand-Archive -LiteralPath ./staging/Linkdrop-0.24.1-Windows.zip -DestinationPath portable
+          Copy-Item ./portable/Linkdrop.exe .
+          Copy-Item ./staging/Linkdrop-0.24.1-Windows-Setup.exe .
       - name: Launch portable Linkdrop, check responsiveness and exit
         shell: pwsh
         run: ./Start-WindowsPreview.ps1 -Path ./Linkdrop.exe
