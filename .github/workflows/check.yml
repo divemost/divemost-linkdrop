@@ -1,0 +1,30 @@
+name: Reproduce Windows preview startup
+on:
+  push:
+    branches: [review/windows-launch-fd10e94]
+permissions:
+  contents: read
+jobs:
+  launch:
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Check exact portable build reported as failing
+        shell: pwsh
+        run: |
+          if ((Get-FileHash Linkdrop.exe).Hash -ne '8c0dffd2fa61225d7cba83e23beb489f610941ed8f8b0c85ba408f98f0852fb6') { throw 'Unexpected app hash' }
+          ./Start-WindowsPreview.ps1 -Path ./Linkdrop.exe
+      - name: Install and launch the same preview
+        if: always()
+        shell: pwsh
+        run: |
+          $setup = 'Linkdrop-0.24.1-Windows-Setup.exe'
+          if ((Get-FileHash $setup).Hash -ne 'f0b02c443a4ea3ea1a5d88b1729aa64464b9a7400379869fe2c773f5ebfe09bf') { throw 'Unexpected setup hash' }
+          $installer = Start-Process -FilePath (Resolve-Path $setup).Path -ArgumentList '/S' -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "Setup failed $($installer.ExitCode)" }
+          $exe = "$env:LOCALAPPDATA\Programs\Linkdrop\Linkdrop.exe"
+          if ((Get-FileHash $exe).Hash -ne (Get-FileHash Linkdrop.exe).Hash) { throw 'Unexpected installed file' }
+          ./Start-WindowsPreview.ps1 -Path $exe
