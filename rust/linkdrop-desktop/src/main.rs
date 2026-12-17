@@ -114,6 +114,7 @@ enum Message {
     ReleasePage,
     DependencyLink(&'static str),
     UpgradeDependency(usize),
+    UpdateAll,
     InstallMissing(Install),
 }
 struct App {
@@ -147,7 +148,7 @@ struct App {
     window_size: Size,
     #[cfg(windows)]
     frame: windows_frame::Frame,
-    initial_install_attempted: bool,
+    update_queue: VecDeque<(usize, linkdrop_core::package_updates::Package)>,
     #[cfg(target_os = "linux")]
     theme_query_pending: bool,
 }
@@ -222,7 +223,7 @@ impl App {
             window_size: Size::new(840., 540.),
             #[cfg(windows)]
             frame: windows_frame::Frame::default(),
-            initial_install_attempted: false,
+            update_queue: VecDeque::new(),
         }
     }
     fn dark(&self) -> bool {
@@ -307,8 +308,12 @@ impl App {
     fn ready(&self) -> bool {
         dependencies::tools(&self.rows).is_some()
     }
+    fn checking_required(&self) -> bool {
+        self.worker.as_ref().is_some_and(|w| w.kind == Kind::Scan)
+            && self.rows.iter().take(2).any(|r| !r.checked)
+    }
     fn can_start(&self) -> bool {
-        self.ready() && !self.downloading() && !self.updating()
+        (self.ready() || self.checking_required()) && !self.downloading() && !self.updating()
     }
     fn launch(
         &mut self,
@@ -333,6 +338,7 @@ impl App {
         if self.busy() {
             return;
         }
+        self.status = "Checking required tools…".into();
         self.dependency_status = "Checking dependencies…".into();
         self.dependency_progress = 0.;
         self.dependency_detail.clear();
@@ -344,7 +350,6 @@ impl App {
         if self.busy() || dependencies::missing_install_indices(&self.rows, choice).is_empty() {
             return;
         }
-        self.initial_install_attempted = true;
         self.dependency_status = "Installing missing dependencies…".into();
         self.dependency_log.clear();
         self.dependency_detail.clear();
@@ -353,40 +358,51 @@ impl App {
             dependencies::install_missing(tx, choice)
         });
     }
-    fn upgrade_dependency(&mut self, index: usize) {
+    fn available_updates(
+        &self,
+    ) -> impl Iterator<Item = (usize, linkdrop_core::package_updates::Package)> + '_ {
+        self.rows.iter().enumerate().filter_map(|(index, tool)| {
+            let package = tool.package.as_ref()?;
+            (tool.update == linkdrop_core::package_updates::Update::Available
+                && linkdrop_core::package_updates::upgrade_args(package).is_some())
+            .then(|| (index, package.clone()))
+        })
+    }
+    fn upgrade_dependencies(&mut self, only: Option<usize>) {
         if self.busy() {
             return;
         }
-        let Some(tool) = self.rows.get(index) else {
-            return;
-        };
-        if tool.update != linkdrop_core::package_updates::Update::Available {
+        self.update_queue = self
+            .available_updates()
+            .filter(|(index, _)| only.is_none_or(|i| i == *index))
+            .collect();
+        if self.update_queue.is_empty() {
             return;
         }
-        let Some(package) = tool.package.clone() else {
-            return;
-        };
-        // Clicking Update is the explicit request. Start the worker without
-        // a synchronous modal dialog on the GUI thread.
-        self.dependency_status = "Preparing package update…".into();
         self.dependency_log.clear();
-        self.dependency_detail.clear();
-        self.dependency_progress = 0.;
-        self.launch(Kind::Update, move |tx, _| {
-            dependencies::upgrade(tx, index, package)
-        });
+        self.next_update();
+    }
+    fn next_update(&mut self) {
+        // Only update the specific packages selected at click time. The core
+        // rechecks ownership, the installation and available version each time.
+        if let Some((index, package)) = self.update_queue.pop_front() {
+            self.dependency_status = "Preparing package update…".into();
+            self.dependency_detail.clear();
+            self.dependency_progress = 0.;
+            self.launch(Kind::Update, move |tx, _| {
+                dependencies::upgrade(tx, index, package)
+            });
+        }
     }
     fn refresh_profiles(&mut self) {
         self.profiles = browser_profiles::discover();
         if self.draft.sign_in == "Use my browser" {
             let selected = std::fs::canonicalize(&self.draft.credential_path).ok();
-            let profile = if self.draft.credential_path.is_empty() {
-                self.profiles.first()
-            } else {
-                self.profiles
-                    .iter()
-                    .find(|p| selected.is_some() && std::fs::canonicalize(&p.path).ok() == selected)
-            };
+            // Discover profiles without authorizing the first one implicitly.
+            let profile = self
+                .profiles
+                .iter()
+                .find(|p| selected.is_some() && std::fs::canonicalize(&p.path).ok() == selected);
             if let Some(profile) = profile {
                 // Keep the readable original path, not a Win32 extended-length prefix.
                 self.draft.credential_path = profile.path.to_string_lossy().into_owned();
@@ -476,7 +492,7 @@ impl App {
         if self.updating() || self.downloading() {
             return Some("Wait for the current operation to finish.");
         }
-        if self.busy() && self.rows.iter().take(2).any(|row| !row.checked) {
+        if self.busy() && !self.rows[0].checked {
             return Some("Checking local tools…");
         }
         if dependencies::tools_for(&self.rows, purpose).is_none() {
@@ -489,28 +505,9 @@ impl App {
     }
 
     fn start(&mut self, purpose: Purpose) {
-        if let Some(worker) = &self.worker {
-            if worker.kind == Kind::Scan
-                && dependencies::tools_for(&self.rows, purpose).is_some()
-                && self.pending_media.is_none()
-            {
-                // Yield optional checks to the requested media task.
-                self.pending_media = Some(purpose);
-                self.page = Page::Main;
-                self.status = if purpose == Purpose::Download {
-                    "Preparing download…"
-                } else {
-                    "Preparing check…"
-                }
-                .into();
-                worker.cancel.store(true, Ordering::Release);
-            }
+        if self.downloading() || self.updating() {
             return;
         }
-        let Some(tools) = dependencies::tools_for(&self.rows, purpose) else {
-            self.status = "Required dependencies need attention".into();
-            return;
-        };
         let input = if purpose == Purpose::Download {
             &self.links
         } else {
@@ -532,6 +529,24 @@ impl App {
         if let Err(e) = media.validate() {
             self.status = "Invalid download settings".into();
             self.detail = e;
+            return;
+        }
+        if purpose == Purpose::Download && self.checking_required() {
+            self.pending_media = Some(purpose);
+            self.status = "Waiting for required tools before downloading…".into();
+            self.detail.clear();
+            return;
+        }
+        let Some(tools) = dependencies::tools_for(&self.rows, purpose) else {
+            self.status = self.tool_summary();
+            return;
+        };
+        if let Some(worker) = &self.worker {
+            // Interrupt only the optional part of the scan, never the required probes.
+            self.pending_media = Some(purpose);
+            self.status = "Preparing…".into();
+            self.detail.clear();
+            worker.cancel.store(true, Ordering::Release);
             return;
         }
         let client = match self.settings.client.as_str() {
@@ -646,24 +661,17 @@ impl App {
         self.dependency_progress = if ok { 100. } else { 0. };
         self.dependency_detail.clear();
         let ready = self.ready();
-        if !ready
-            && !self.settings.setup_complete
-            && self.page == Page::Main
-            && self.pending_media.is_none()
-        {
-            self.page = Page::Dependencies;
+        if kind == Kind::Update {
+            if ok && self.close_after.is_none() && !self.update_queue.is_empty() {
+                self.next_update();
+                return;
+            }
+            self.update_queue.clear();
         }
-        if kind == Kind::Scan
-            && !ready
-            && !self.settings.setup_complete
-            && self.pending_media.is_none()
-            && !self.initial_install_attempted
-            && self.close_after.is_none()
-            && !dependencies::missing_install_indices(&self.rows, Install::Required).is_empty()
-            && linkdrop_core::package_updates::install_manager().is_some()
-        {
-            self.install_missing(Install::Required);
-            return;
+        // Installation is always an explicit action in Settings. A failed
+        // probe must never trigger a download later when the tools change.
+        if kind == Kind::Scan && !ready && self.pending_media == Some(Purpose::Download) {
+            self.pending_media = None;
         }
         // Cancelling optional probes for a download does not invalidate
         // the required tools. Neither does a failed optional install.
@@ -675,7 +683,9 @@ impl App {
                     format!("Setup verified but could not save completion: {e}");
             }
         }
-        self.status = self.tool_summary();
+        if !ready || self.detail.is_empty() {
+            self.status = self.tool_summary();
+        }
     }
 
     fn tool_summary(&self) -> String {
@@ -709,6 +719,7 @@ impl App {
                 }
             }
         }
+        let mut finished = false;
         for event in events {
             let dep = !matches!(kind, Some(Kind::Media(_)));
             match event {
@@ -725,13 +736,6 @@ impl App {
                 }
                 Event::Status(s) => {
                     if dep {
-                        if kind == Some(Kind::Scan) && self.pending_media.is_none() {
-                            self.status = if self.ready() {
-                                format!("Ready to download · {s}")
-                            } else {
-                                s.clone()
-                            };
-                        }
                         self.dependency_status = s;
                         self.dependency_progress = 0.;
                         self.dependency_detail.clear()
@@ -753,11 +757,23 @@ impl App {
                 }
                 Event::ToolState(rows) => {
                     self.rows = rows;
-                    if kind == Some(Kind::Scan) && self.ready() && self.pending_media.is_none() {
-                        self.status = "Ready to download".into();
+                    if kind == Some(Kind::Scan) && !self.checking_required() {
+                        if self.pending_media == Some(Purpose::Download) {
+                            if self.ready() {
+                                if let Some(w) = &self.worker {
+                                    w.cancel.store(true, Ordering::Release);
+                                }
+                            } else {
+                                self.pending_media = None;
+                            }
+                        }
+                        if self.pending_media.is_none() && self.detail.is_empty() {
+                            self.status = self.tool_summary();
+                        }
                     }
                 }
                 Event::Finished(s, ok) => {
+                    finished = true;
                     self.worker = None;
                     if let Some(k) = kind {
                         self.finish(k, s, ok)
@@ -765,7 +781,7 @@ impl App {
                 }
             }
         }
-        if disconnected && self.worker.is_some() {
+        if disconnected && !finished {
             self.worker = None;
             if let Some(k) = kind {
                 if k == Kind::Update {
@@ -806,12 +822,23 @@ impl App {
                         self.dependency_detail =
                             "Linkdrop will close after the package manager finishes.".into();
                     } else {
-                        self.cancel()
+                        self.cancel();
+                        if let Some(w) = &self.worker {
+                            w.cancel.store(true, Ordering::Release);
+                        }
                     }
                 } else {
                     return window::close(id);
                 }
             }
+            Message::Links(_)
+            | Message::Pasted(_)
+            | Message::PickFolder(_)
+            | Message::Folder(_)
+            | Message::Content(_)
+            | Message::Format(_)
+            | Message::Quality(_)
+                if self.downloading() => {}
             Message::Links(s) => self.links = s,
             Message::Paste => return clipboard::read().map(Message::Pasted),
             Message::Pasted(s) => {
@@ -947,7 +974,8 @@ impl App {
             }
             Message::Check => self.scan(),
             Message::InstallMissing(choice) => self.install_missing(choice),
-            Message::UpgradeDependency(index) => self.upgrade_dependency(index),
+            Message::UpgradeDependency(index) => self.upgrade_dependencies(Some(index)),
+            Message::UpdateAll => self.upgrade_dependencies(None),
             Message::DependencyLink(url) => {
                 if let Err(e) = open::that(url) {
                     self.dependency_detail = format!("Could not open GitHub: {e}");
@@ -1098,4 +1126,87 @@ fn main() -> iced::Result {
         ..Default::default()
     })
     .run()
+}
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    fn checking() -> (App, engine::Sender) {
+        let mut app = App::initial_state(
+            Arc::new(tempfile::tempfile().unwrap()),
+            Settings {
+                setup_complete: true,
+                ..Settings::default()
+            },
+        );
+        let (tx, rx) = mpsc::sync_channel(16);
+        app.worker = Some(Worker {
+            kind: Kind::Scan,
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            started: Instant::now(),
+        });
+        app.links = "https://example.org/video".into();
+        (app, tx)
+    }
+    fn checked_rows(success: bool) -> Vec<ToolStatus> {
+        let mut rows = dependencies::empty();
+        for row in rows.iter_mut().take(2) {
+            row.checked = true;
+            row.usable = success;
+            row.path = success.then(|| PathBuf::from(row.id));
+        }
+        rows
+    }
+    #[test]
+    fn stable_startup_and_late_catalog_updates() {
+        let (mut app, tx) = checking();
+        assert!(app.can_start());
+        tx.send(Event::ToolState(checked_rows(true))).unwrap();
+        tx.send(Event::Status("Checking for updates".into()))
+            .unwrap();
+        let _ = app.tick();
+        assert_eq!(app.status, "Ready to download");
+        assert!(app.can_start() && app.detail.is_empty());
+        assert_eq!(app.dependency_status, "Checking for updates");
+    }
+    #[test]
+    fn early_click_waits_without_cancelling_required_probes() {
+        let (mut app, tx) = checking();
+        app.start(Purpose::Download);
+        assert!(app.downloading() && !app.can_start());
+        assert!(!app.worker.as_ref().unwrap().cancel.load(Ordering::Acquire));
+        let _ = app.update(Message::Pasted(Some("https://example.org/other".into())));
+        assert_eq!(app.links, "https://example.org/video");
+        tx.send(Event::ToolState(checked_rows(true))).unwrap();
+        let _ = app.tick();
+        assert!(app.worker.as_ref().unwrap().cancel.load(Ordering::Acquire));
+        app.cancel();
+        tx.send(Event::Finished("Stopped checking".into(), false))
+            .unwrap();
+        let _ = app.tick();
+        assert!(app.can_start() && !app.busy() && !app.downloading());
+    }
+    #[test]
+    fn missing_tools_clear_the_request_without_installing() {
+        let (mut app, tx) = checking();
+        app.settings.setup_complete = false;
+        app.start(Purpose::Download);
+        tx.send(Event::ToolState(checked_rows(false))).unwrap();
+        tx.send(Event::Finished("Missing tools".into(), false))
+            .unwrap();
+        let _ = app.tick();
+        assert!(!app.busy() && !app.can_start() && !app.downloading());
+        assert_eq!(app.page, Page::Main);
+        assert!(app.status.contains("yt-dlp"));
+    }
+    #[test]
+    fn invalid_links_never_wait_for_a_scan() {
+        let (mut app, tx) = checking();
+        app.links.clear();
+        app.start(Purpose::Download);
+        tx.send(Event::ToolState(checked_rows(true))).unwrap();
+        let _ = app.tick();
+        assert_eq!(app.status, "Invalid video links");
+        assert!(!app.downloading());
+    }
 }

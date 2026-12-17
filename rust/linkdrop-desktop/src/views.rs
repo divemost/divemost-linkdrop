@@ -458,10 +458,12 @@ impl App {
         let progress = progress_bar(0.0..=100.0, self.progress).girth(8);
         let status = row![
             text(&self.status).size(15).width(Length::Fill),
-            (!self.ready() && !self.busy()).then(|| button(text("Manage dependencies…").size(14))
-                .padding(0)
-                .style(button::text)
-                .on_press(Message::ShowSettings(Page::Dependencies)))
+            (!self.ready() && !self.checking_required() && !self.updating()).then(|| button(
+                text("Manage dependencies…").size(14)
+            )
+            .padding(0)
+            .style(button::text)
+            .on_press(Message::ShowSettings(Page::Dependencies)))
         ]
         .align_y(iced::Alignment::Center);
         layout = layout.push(status).push(
@@ -521,6 +523,15 @@ impl App {
             tab("Dependencies", Page::Dependencies, 145.),
             tab("About", Page::About, 85.),
             space::horizontal(),
+            (self.page == Page::Dependencies && cfg!(any(windows, target_os = "macos"))).then(
+                || fixed_action(
+                    "Update all",
+                    (!self.busy() && self.available_updates().next().is_some())
+                        .then_some(Message::UpdateAll),
+                    false,
+                    96.
+                )
+            ),
             (self.page == Page::Dependencies).then(|| fixed_action(
                 if self.busy() {
                     "Checking…"
