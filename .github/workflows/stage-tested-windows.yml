@@ -1,0 +1,34 @@
+name: Verify release assets against the approved Windows preview
+on:
+  push:
+    branches: [release/rust-0.25.0-alpha.1]
+    paths: [.github/workflows/stage-tested-windows.yml]
+permissions:
+  contents: write
+jobs:
+  verify-and-stage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 1c18dc573708026fb145ed106897c61e1f0fab45
+          path: approved
+          persist-credentials: false
+      - name: Validate files and stage on the original release draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd distribution
+          cp ../approved/Linkdrop.exe Linkdrop-0.25.0-alpha.1-Rust-Windows-x64-Portable.exe
+          cp ../approved/*Setup.exe .
+          sha256sum -c <<'HASHES'
+          c61aeaa9e7dc3573cefe593c4b27bb6a1c21eb0e964f1674b9d28b08563b11aa  Linkdrop-0.25.0-alpha.1-Rust-Windows-x64-Portable.exe
+          42e380f74354114ef089e31fe18a21a5a058864a9511d69b2de585f7ff8157d0  Linkdrop-0.25.0-alpha.1-Rust-Windows-x64-Setup.exe
+          c3fae6b644933b108598a2ab1808dc8e9827c4503d2bdb4a8134e8cc7d254dda  Linkdrop-0.25.0-alpha.1-Third-Party-Notices.zip
+          HASHES
+          gh api "repos/$GITHUB_REPOSITORY/releases/486489439" | jq -e '.draft and .target_commitish=="88b2e84f36742640bbe7cd7bdec25e4576184940" and .tag_name=="v0.25.0-alpha.1"'
+          gh release upload v0.25.0-alpha.1 --repo "$GITHUB_REPOSITORY" Linkdrop-0.25.0-alpha.1-*
