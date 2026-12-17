@@ -1,0 +1,93 @@
+name: Universal Linkdrop for Intel and Apple Silicon
+on:
+  push:
+    branches: [release/rust-0.25.0-alpha.1]
+    paths: [.github/workflows/universal-mac.yml]
+permissions:
+  contents: read
+  actions: read
+env:
+  ZIP: Linkdrop-0.25.0-alpha.1-macOS-Universal.zip
+jobs:
+  universal:
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - name: Fetch and authenticate the two native packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download 50074265712 -R "$GITHUB_REPOSITORY" -n macOS-Intel
+          gh run download 50075329732 -R "$GITHUB_REPOSITORY" -n macOS-Apple-Silicon
+          shasum -a 256 -c <<'HASHES'
+          7d2fb6454f57abb0644f4b9ac4a2c61c018092dee01e9194d7071e0e5bda8941  Linkdrop-0.25.0-alpha.1-macOS-Intel.zip
+          30566587e2630e21adab4e3d84b7652b397856834c2d3ba196bd091f3cf1f13d  Linkdrop-0.25.0-alpha.1-macOS-Apple-Silicon.zip
+          HASHES
+          ditto -x -k *-Intel.zip intel
+          ditto -x -k *-Apple-Silicon.zip apple
+          for dir in intel apple; do codesign --verify --strict --verbose=2 "$dir/Linkdrop.app"; done
+          cmp intel/Linkdrop.app/Contents/Info.plist apple/Linkdrop.app/Contents/Info.plist
+      - name: Merge the two 64-bit slices and ad hoc sign the final bundle
+        run: |
+          set -euo pipefail
+          exe=Linkdrop.app/Contents/MacOS/Linkdrop
+          ditto apple/Linkdrop.app Linkdrop.app
+          lipo -create "intel/$exe" "apple/$exe" -output "$exe"
+          chmod +x "$exe"
+          codesign --force --sign - --timestamp=none Linkdrop.app
+          codesign --verify --strict --all-architectures --verbose=2 Linkdrop.app
+          lipo -verify_arch x86_64 arm64 "$exe"
+          vtool -show-build "$exe"
+          ditto -c -k --sequesterRsrc --keepParent Linkdrop.app "$ZIP"
+          echo "::notice::$(shasum -a 256 "./$ZIP")"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macOS-Universal
+          path: Linkdrop-*-macOS-Universal.zip
+          compression-level: 0
+          if-no-files-found: error
+  launch:
+    needs: universal
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - name: Extract the exact Universal archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n macOS-Universal
+          ditto -x -k "$ZIP" test
+          codesign --verify --strict --all-architectures --verbose=2 test/Linkdrop.app
+          lipo -verify_arch x86_64 arm64 test/Linkdrop.app/Contents/MacOS/Linkdrop
+      - name: Check that the native app creates a visible window
+        run: |
+          set -euo pipefail
+          cat > window.swift <<'SWIFT'
+          import Foundation
+          import CoreGraphics
+          let pid = Int(CommandLine.arguments[1])!
+          for _ in 0..<40 {
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
+              for item in windows where item["kCGWindowOwnerPID"] as? Int == pid {
+                  if let b = item["kCGWindowBounds"] as? [String:Any], let w = b["Width"] as? Double, let h = b["Height"] as? Double, w >= 650 && h >= 400 {
+                      print("::notice::Visible Linkdrop window, \\(w) x \\(h)")
+                      exit(0)
+                  }
+              }
+              Thread.sleep(forTimeInterval: 0.25)
+          }
+          print("::error::No visible Linkdrop window for process \\(pid)")
+          exit(1)
+          SWIFT
+          swiftc window.swift -o check-window
+          arch -"$(uname -m)" test/Linkdrop.app/Contents/MacOS/Linkdrop >launch.log 2>&1 &
+          pid=$!
+          trap 'kill -TERM "$pid" 2>/dev/null || true' EXIT
+          ./check-window "$pid" || { tail -25 launch.log; exit 1; }
+          sleep 3
+          kill -0 "$pid"
