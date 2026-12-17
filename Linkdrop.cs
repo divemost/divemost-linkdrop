@@ -45,7 +45,68 @@ static class Program {
         catch(System.Threading.WaitHandleCannotBeOpenedException){MessageBox.Show("Linkdrop could not initialize its single-instance lock.","Linkdrop",MessageBoxButtons.OK,MessageBoxIcon.Warning);}
     }
 }
-sealed class MainWindow : Form {
+// Both windows own the entire client area. Keep native sizing hit tests on
+// the main window, but never let activation paint a second, classic frame.
+class LinkdropWindow : Form {
+    const int WM_NCPAINT=0x85,WM_NCACTIVATE=0x86;
+    const int DWMWA_WINDOW_CORNER_PREFERENCE=33,DWMWA_BORDER_COLOR=34;
+    const int DWMWCP_DONOTROUND=1,DWMWCP_ROUND=2,DWMWA_COLOR_NONE=-2;
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd,int attribute,ref int value,int size);
+    [DllImport("user32.dll")] static extern bool ReleaseCapture();
+    [DllImport("user32.dll",EntryPoint="SendMessageW")] static extern IntPtr SendCaption(IntPtr hwnd,int msg,IntPtr button,IntPtr position);
+    bool nativeCorners,frameReady;
+    FormWindowState lastState;
+    internal LinkdropWindow(){
+        FormBorderStyle=FormBorderStyle.None;
+        DoubleBuffered=true;
+    }
+    internal void DragCaption(object sender,MouseEventArgs e){
+        if(e.Button!=MouseButtons.Left||Environment.OSVersion.Platform!=PlatformID.Win32NT)return;
+        var pos=Cursor.Position;
+        ReleaseCapture();
+        SendCaption(Handle,0xA1,(IntPtr)2,(IntPtr)((pos.Y<<16)|(pos.X&0xffff)));
+    }
+    protected override void WndProc(ref Message m){
+        if(Environment.OSVersion.Platform==PlatformID.Win32NT){
+            if(m.Msg==WM_NCPAINT){m.Result=IntPtr.Zero;return;}
+            // DefWindowProc still processes activation, but skips its frame redraw.
+            if(m.Msg==WM_NCACTIVATE)m.LParam=new IntPtr(-1);
+        }
+        base.WndProc(ref m);
+    }
+    bool SetDwm(int attribute,int value){
+        try{return DwmSetWindowAttribute(Handle,attribute,ref value,sizeof(int))==0;}
+        catch(DllNotFoundException){return false;}
+        catch(EntryPointNotFoundException){return false;}
+    }
+    protected override void OnHandleCreated(EventArgs e){
+        base.OnHandleCreated(e);
+        if(Environment.OSVersion.Platform!=PlatformID.Win32NT)return;
+        SetDwm(DWMWA_BORDER_COLOR,DWMWA_COLOR_NONE);
+        nativeCorners=SetDwm(DWMWA_WINDOW_CORNER_PREFERENCE,DWMWCP_ROUND);
+        frameReady=true;
+        UpdateCorners();
+    }
+    protected override void OnResize(EventArgs e){
+        base.OnResize(e);
+        if(frameReady&&IsHandleCreated&&(!nativeCorners||lastState!=WindowState))UpdateCorners();
+    }
+    void UpdateCorners(){
+        lastState=WindowState;
+        if(lastState==FormWindowState.Minimized)return;
+        bool round=lastState==FormWindowState.Normal;
+        if(nativeCorners){
+            SetDwm(DWMWA_WINDOW_CORNER_PREFERENCE,round?DWMWCP_ROUND:DWMWCP_DONOTROUND);
+        }else if(!round)Region=null;
+        else if(Width>0&&Height>0){
+            // Older Windows versions have no DWM corner preference.
+            using(var path=UiShape.Rounded(new RectangleF(0,0,Width,Height),Math.Max(7,Font.Height/2)))
+                Region=new Region(path);
+        }
+    }
+}
+
+sealed class MainWindow : LinkdropWindow {
     // The one place the app version lives in code; keep in step with VERSION.
     internal const string AppVersion="0.24.1";
     Color ink {get{return UiTheme.Text;}} Color muted {get{return UiTheme.Muted;}} Color teal {get{return UiTheme.Accent;}}
@@ -166,8 +227,6 @@ sealed class MainWindow : Form {
             TextRenderer.DrawText(e.Graphics,"Linkdrop",titleFont,new Rectangle(height+6,0,Width/2,height),
                 UiTheme.Text,TextFormatFlags.VerticalCenter|TextFormatFlags.Left|TextFormatFlags.SingleLine);
         }
-        if(WindowState==FormWindowState.Normal&&Width>0&&Height>0)
-            using(var border=new Pen(UiTheme.Track))e.Graphics.DrawRectangle(border,0,0,Width-1,Height-1);
     }
     void ToggleMaximize(){
         WindowState=WindowState==FormWindowState.Maximized?FormWindowState.Normal:FormWindowState.Maximized;
@@ -199,9 +258,7 @@ sealed class MainWindow : Form {
         };
     }
     public MainWindow() {
-        FormBorderStyle=FormBorderStyle.None;
         Padding=new Padding(5,46,5,5);
-        DoubleBuffered=true;
         Text = "Linkdrop "+AppVersion; Font = new Font("Segoe UI", 10f); ForeColor=ink;
         BackColor=UiTheme.Background; ClientSize=new Size(840, 590); MinimumSize=new Size(740, 520);
         AutoScaleMode=AutoScaleMode.Font; StartPosition=FormStartPosition.CenterScreen;
@@ -299,10 +356,13 @@ sealed class MainWindow : Form {
         if(mainLayout==null||mainLayout.RowStyles.Count<=DetailRow)return;
         float height=String.IsNullOrWhiteSpace(detail.Text)?0:mainLayout.RowStyles[1].Height;
         if(mainLayout.RowStyles[DetailRow].Height==height)return;
+        // Preserve a manually enlarged window. Only auto-fit if it was compact.
+        bool compact=ClientSize.Height<=MainFixedHeight()+Padding.Vertical+1;
         mainLayout.RowStyles[DetailRow].Height=height;
         // Resize with the row in both directions, so a cleared explanation
         // never leaves an empty band under the actions.
-        if(Visible&&IsHandleCreated)SetDetails(detailsVisible);
+        if(Visible&&IsHandleCreated&&compact&&!detailsVisible)SetDetails(false);
+        else if(Visible&&IsHandleCreated){ConfigureMainMinimum();CenterMainContent();mainLayout.PerformLayout();}
         else{CenterMainContent();mainLayout.PerformLayout();}
     }
     void SetDetails(bool show){
@@ -382,12 +442,18 @@ sealed class MainWindow : Form {
         row.Controls.Add(left,0,0);row.Controls.Add(control,1,0);return row;
     }
     void ShowSettings(int initialTab=0){
-        using(var d=new Form {Text="Linkdrop — Settings",Font=Font,ClientSize=new Size(680,650),FormBorderStyle=FormBorderStyle.FixedDialog,StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false,BackColor=BackColor,AutoScaleMode=AutoScaleMode.Font}){
+        using(var d=new LinkdropWindow {Text="Linkdrop — Settings",Font=Font,ClientSize=new Size(680,650),StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false,BackColor=BackColor,AutoScaleMode=AutoScaleMode.Font}){
             var dialogIcon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);d.Icon=dialogIcon;d.Disposed+=(a,b)=>{if(dialogIcon!=null)dialogIcon.Dispose();};
-            var shell=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(22,16,22,18),ColumnCount=1,RowCount=3};
+            var shell=new TableLayoutPanel{Dock=DockStyle.Fill,Padding=new Padding(22,6,4,16),ColumnCount=1,RowCount=3};
             shell.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));shell.RowStyles.Add(new RowStyle(SizeType.Absolute,42));shell.RowStyles.Add(new RowStyle(SizeType.Percent,100));shell.RowStyles.Add(new RowStyle(SizeType.Absolute,54));d.Controls.Add(shell);
-            var strip=new TableLayoutPanel{Dock=DockStyle.Fill,Margin=Padding.Empty,ColumnCount=3,RowCount=1};
-            for(int i=0;i<3;i++)strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100f/3));
+            var strip=new TableLayoutPanel{Dock=DockStyle.Fill,Margin=Padding.Empty,ColumnCount=5,RowCount=1};
+            foreach(int width in new[]{132,152,94})strip.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,width));
+            strip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+            strip.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,46));
+            var dismiss=new CaptionButton("Close"){Dock=DockStyle.Fill,Margin=Padding.Empty,DialogResult=DialogResult.Cancel};
+            strip.Controls.Add(dismiss,4,0);
+            strip.MouseDown+=d.DragCaption;
+            shell.MouseDown+=d.DragCaption;
             strip.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             var generalTab=new SectionButton("Preferences");var depTab=new SectionButton("Dependencies");var aboutTab=new SectionButton("About");
             strip.Controls.Add(generalTab,0,0);strip.Controls.Add(depTab,1,0);strip.Controls.Add(aboutTab,2,0);
@@ -451,7 +517,7 @@ sealed class MainWindow : Form {
             at.Controls.Add(formatHint,0,10);at.Controls.Add(Line(new RoundedField(formatLink),inspectHere,190),0,11);
             general.Controls.Add(StackSections(SectionTitle("General",false),SettingRow("Appearance","Choose the colour theme.",theme),
                 SectionTitle("Cookies && sign-in",true),t,SectionTitle("Advanced",true),at));
-            var ok=new RoundedButton();StyleButton(ok,"Save",true);var back=new RoundedButton{DialogResult=DialogResult.Cancel};StyleButton(back,"Cancel",false);var dialogActions=Line(ok,back,108);dialogActions.Padding=new Padding(0,9,0,0);dialogActions.Paint+=(a,b)=>{using(var pen=new Pen(UiTheme.Track))b.Graphics.DrawLine(pen,0,0,dialogActions.Width,0);};shell.Controls.Add(dialogActions,0,2);d.AcceptButton=ok;d.CancelButton=back;
+            var ok=new RoundedButton();StyleButton(ok,"Save",true);var back=new RoundedButton{DialogResult=DialogResult.Cancel};StyleButton(back,"Cancel",false);var dialogActions=Line(ok,back,108);dialogActions.Padding=new Padding(0,9,0,0);dialogActions.Margin=new Padding(0,0,18,0);dialogActions.Paint+=(a,b)=>{using(var pen=new Pen(UiTheme.Track))b.Graphics.DrawLine(pen,0,0,dialogActions.Width,0);};shell.Controls.Add(dialogActions,0,2);d.AcceptButton=ok;d.CancelButton=back;
             foreach(var combo in new[]{method,browser,profile,c,vc,ac})combo.Margin=new Padding(0,3,0,3);
             help.Margin=new Padding(0,3,0,3);
             pick.Margin=new Padding(8,3,0,3);profile.Margin=new Padding(0,3,0,3);
@@ -475,7 +541,7 @@ sealed class MainWindow : Form {
                 test.Enabled=testIssue==null;inspectHere.Enabled=formatIssue==null;
                 testHint.Text=testIssue??"Test access with the selected sign-in without downloading the video.";
                 formatHint.Text=formatIssue??"List formats anonymously using saved settings. No download.";
-                ok.Enabled=back.Enabled=!dependencies.Changing;
+                ok.Enabled=back.Enabled=dismiss.Enabled=!dependencies.Changing;
             };
             testLink.TextChanged+=(a,b)=>checks();formatLink.TextChanged+=(a,b)=>checks();
             float signScale=1;
