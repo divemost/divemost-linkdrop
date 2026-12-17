@@ -1,0 +1,212 @@
+name: Native 64-bit ARM packages for Linkdrop
+on:
+  push:
+    branches: [release/rust-0.25.0-alpha.1]
+    paths: [.github/workflows/rust-arm.yml]
+permissions:
+  contents: read
+  actions: read
+env:
+  SOURCE: 88b2e84f36742640bbe7cd7bdec25e4576184940
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_PROFILE_RELEASE_STRIP: debuginfo
+  MACOSX_DEPLOYMENT_TARGET: '13.0'
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: ubuntu-24.04-arm, arch: aarch64, name: Linux-ARM64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      ARCH: ${{ matrix.arch }}
+      BASE: Linkdrop-0.25.0-alpha.1-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - name: Verify source and target
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(uname -m)" = "$ARCH"
+          rustup toolchain install 1.100.1 --profile minimal
+      - name: Linux build and display dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libgtk-3-dev libdbus-1-dev libudev-dev xvfb xauth xdotool wmctrl openbox imagemagick dbus-x11 fonts-dejavu-core ffmpeg python3-venv
+      - name: Compile the locked Rust workspace
+        run: |
+          cargo +1.100.1 build --release --locked --manifest-path rust/Cargo.toml -p linkdrop-desktop
+          mkdir assets
+      - name: Build Linux archive and Debian package
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$BASE"
+          install -m755 rust/target/release/Linkdrop "$BASE/"
+          cp rust/README.md LICENSE THIRD-PARTY-NOTICES.md Linkdrop.png "$BASE/"
+          tar czf "assets/$BASE.tar.gz" "$BASE"
+          mkdir -p pkg/DEBIAN pkg/usr/bin pkg/usr/share/{applications,doc/linkdrop,icons/hicolor/256x256/apps}
+          install -m755 "$BASE/Linkdrop" pkg/usr/bin/linkdrop
+          cp Linkdrop.png pkg/usr/share/icons/hicolor/256x256/apps/linkdrop.png
+          cp LICENSE pkg/usr/share/doc/linkdrop/copyright
+          cp rust/README.md THIRD-PARTY-NOTICES.md pkg/usr/share/doc/linkdrop/
+          cat >pkg/usr/share/applications/net.divemost.linkdrop.desktop <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=Linkdrop
+          Comment=Save video or audio from supported websites
+          Exec=linkdrop
+          Icon=linkdrop
+          Terminal=false
+          Categories=AudioVideo;Network;
+          DESKTOP
+          glibc=$(objdump -T pkg/usr/bin/linkdrop | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1 | cut -d_ -f2)
+          echo "::notice::Highest required glibc version $glibc"
+          ldd pkg/usr/bin/linkdrop
+          cat >pkg/DEBIAN/control <<DEB
+          Package: linkdrop
+          Version: 0.25.0~alpha.1
+          Architecture: arm64
+          Maintainer: Divemost <noreply@github.com>
+          Depends: libc6 (>= $glibc), libgcc-s1, libxkbcommon0, libx11-6, libxcursor1, libxi6, libxrandr2, libwayland-client0, libfontconfig1, libxcb1, libdbus-1-3
+          Recommends: xdg-desktop-portal, xdg-utils
+          Suggests: yt-dlp, ffmpeg
+          Description: Desktop video and audio downloader
+           Graphical frontend for separately installed yt-dlp and FFmpeg.
+          DEB
+          dpkg-deb --root-owner-group --build pkg "assets/$BASE.deb"
+          dpkg-deb -x "assets/$BASE.deb" unpacked
+          mkdir checked
+          tar xzf "assets/$BASE.tar.gz" -C checked
+          cmp "checked/$BASE/Linkdrop" unpacked/usr/bin/linkdrop
+      - name: Test Linux packages with a real desktop and two loopback downloads
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install 'yt-dlp==2026.12.6'
+          npm install --prefix "$RUNNER_TEMP/tools" 'deno@2.9.9'
+          export PATH="$RUNNER_TEMP/venv/bin:$RUNNER_TEMP/tools/node_modules/.bin:$PATH"
+          mkdir evidence
+          xvfb-run -a -s '-screen 0 1920x1080x24 -dpi 96' dbus-run-session -- bash -ec '
+            openbox >evidence/wm.log 2>&1 &
+            sleep 2
+            python3 -u rust/tests/linux_gui_smoke.py "checked/$BASE/Linkdrop" evidence
+          ' || { echo "::error::$(tail -c 1000 evidence/first-launch.log 2>/dev/null | tr '\n' ' ')"; exit 1; }
+      - name: Record verified packages
+        run: |
+          cd assets
+          shasum -a 256 ./* | while read -r hash file; do echo "::notice::$hash  $file"; done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ matrix.name }}
+          path: assets/*
+          compression-level: 0
+          if-no-files-found: error
+  windows-arm:
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - name: Install native Rust toolchain
+        run: |
+          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'Arm64') { throw 'Expected a native Windows ARM64 host' }
+          if ((git rev-parse HEAD) -ne $env:SOURCE) { throw 'Unexpected source commit' }
+          if (!(Get-Command rustup -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest https://win.rustup.rs/aarch64 -OutFile "$env:RUNNER_TEMP/rustup-init.exe"
+            & "$env:RUNNER_TEMP/rustup-init.exe" -y --profile minimal --default-toolchain none
+            $env:PATH = "$HOME/.cargo/bin;$env:PATH"
+            "$HOME/.cargo/bin" >> $env:GITHUB_PATH
+          }
+          rustup toolchain install 1.100.1-aarch64-pc-windows-msvc --profile minimal
+      - name: Build and verify ARM64 executable
+        run: |
+          cargo +1.100.1-aarch64-pc-windows-msvc build --release --locked --manifest-path rust/Cargo.toml -p linkdrop-desktop
+          if ($LASTEXITCODE) { Write-Host "::error::ARM64 compilation failed"; exit 1 }
+          $pe = [IO.File]::ReadAllBytes("$PWD/rust/target/release/Linkdrop.exe")
+          if ([BitConverter]::ToUInt16($pe, [BitConverter]::ToInt32($pe,60)+4) -ne 0xaa64) { throw 'Wrong Windows architecture' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-arm-binary
+          path: rust/target/release/Linkdrop.exe
+          if-no-files-found: error
+  installer:
+    needs: windows-arm
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - name: Package the native executable with the same per-user installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" -n windows-arm-binary -D stage
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nsis
+          mkdir assets
+          cp rust/README.md stage/README.txt
+          cp LICENSE THIRD-PARTY-NOTICES.md stage/
+          base=Linkdrop-0.25.0-alpha.1-Rust-Windows-ARM64
+          cp stage/Linkdrop.exe "assets/$base-Portable.exe"
+          makensis -V2 -WX -DVERSION=0.25.0-alpha.1 -DFILEVERSION=0.25.0.1 "-DSTAGE=$PWD/stage" "-DOUTFILE=$PWD/assets/$base-Setup.exe" rust/installer/Linkdrop.nsi
+          7z x -ochecked assets/*Setup.exe Linkdrop.exe
+          cmp stage/Linkdrop.exe checked/Linkdrop.exe
+          cd assets
+          sha256sum ./* | while read -r hash file; do echo "::notice::$hash  $file"; done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Windows-ARM64
+          path: assets/*
+          compression-level: 0
+          if-no-files-found: error
+  windows-launch:
+    needs: installer
+    runs-on: windows-11-arm
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 1c18dc573708026fb145ed106897c61e1f0fab45
+          persist-credentials: false
+          path: approved
+      - name: Recover the tested launch harness and ARM64 packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download $env:GITHUB_RUN_ID -R $env:GITHUB_REPOSITORY -n Windows-ARM64 -D arm
+          Copy-Item approved/*.ps1 arm/
+          Rename-Item (Get-Item arm/*Portable.exe).FullName Linkdrop.exe
+      - name: Test first-launch icons, Settings, maximize, shortcuts and uninstall as a standard user
+        shell: pwsh
+        run: |
+          Set-Location arm
+          $user = 'LinkdropTest'
+          $pw = ConvertTo-SecureString ((New-Guid).Guid+'aA7!') -AsPlainText -Force
+          $work = Join-Path $env:PUBLIC 'LinkdropTest'
+          New-Item -ItemType Directory $work | Out-Null
+          Copy-Item *.exe,*.ps1 -Destination $work
+          New-LocalUser -Name $user -Password $pw | Out-Null
+          try {
+            Add-LocalGroupMember -Group Users -Member $user
+            icacls $work /grant "$($user):(OI)(CI)M" /T
+            $cred = [pscredential]::new("$env:COMPUTERNAME\$user", $pw)
+            $proc = Start-Process -FilePath (Get-Command pwsh).Source -Credential $cred -LoadUserProfile -WorkingDirectory $work -ArgumentList "-NoProfile -File $work\Verify.ps1" -PassThru
+            if (!$proc.WaitForExit(160000)) { throw 'Timed out' }
+            $log = Get-Content "$work\result.txt"
+            foreach ($entry in $log) { if ($entry -match "^First responsive window after [0-9]+ ms$") { Write-Host "::notice::$entry" } }
+            $log
+            if ($proc.ExitCode -ne 0 -or $log[-1] -ne 'PASS') { throw "Runner $($proc.ExitCode) $log" }
+          } catch {
+            Write-Host "::error::$($_.Exception.Message)"
+            throw
+          } finally {
+            Remove-LocalUser -Name $user
+          }
