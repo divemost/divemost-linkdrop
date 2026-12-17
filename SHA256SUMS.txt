@@ -1,0 +1,2 @@
+e2b6ed0f8cebc822492e7ff79cd874f9c4c94abdb3e9fe533c1db53d0a728d4b  Linkdrop.exe
+6dc2520c086120ca570c96edac03c17fe5c7b027e17feeffc864d3a70d7a59cd  Linkdrop-0.24.1-Windows-Setup.exe
