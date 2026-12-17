@@ -1,0 +1,9 @@
+Linkdrop 0.24.1 Windows preview for PR #4
+Source 77692c4ac86d9d8e79bbddd90b9167898a47e836
+https://github.com/divemost/divemost-linkdrop/actions/runs/50059031922
+
+This unsigned Windows preview keeps the Download row stable during startup.
+Requests made while verifying required tools can be cancelled.
+Run Linkdrop.exe directly or run Linkdrop-0.24.1-Windows-Setup.exe to install.
+Both copies are tested for startup, maximize, restore and clean shutdown on Windows.
+See SHA256SUMS.txt for hashes. The two PNGs show a Windows test form with offline tool fixtures.
