@@ -83,9 +83,14 @@ class LinkdropWindow : Form {
         base.OnHandleCreated(e);
         if(Environment.OSVersion.Platform!=PlatformID.Win32NT)return;
         SetDwm(DWMWA_BORDER_COLOR,DWMWA_COLOR_NONE);
-        nativeCorners=SetDwm(DWMWA_WINDOW_CORNER_PREFERENCE,DWMWCP_ROUND);
+        // DWM may accept the hint but ignore it for a frameless fixed dialog.
+        nativeCorners=MaximizeBox&&SetDwm(DWMWA_WINDOW_CORNER_PREFERENCE,DWMWCP_ROUND);
         frameReady=true;
         UpdateCorners();
+    }
+    protected override void OnHandleDestroyed(EventArgs e){
+        frameReady=false;
+        base.OnHandleDestroyed(e);
     }
     protected override void OnResize(EventArgs e){
         base.OnResize(e);
@@ -436,10 +441,22 @@ sealed class MainWindow : LinkdropWindow {
         var name=LabelOf(heading,10,true);name.AutoSize=true;
         var left=StackSections(name,label);left.Margin=new Padding(0,6,16,12);
         var row=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=2,RowCount=1};
-        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,60));row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,40));
+        row.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));row.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,320));
         row.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         control.Dock=DockStyle.None;control.Anchor=AnchorStyles.Left|AnchorStyles.Right;control.Margin=Padding.Empty;
         row.Controls.Add(left,0,0);row.Controls.Add(control,1,0);return row;
+    }
+    TableLayoutPanel PreferenceLine(Label label,Control choice){
+        var line=Line(label,choice,320);
+        label.Margin=new Padding(0,0,12,0);
+        return line;
+    }
+    static TableLayoutPanel PreferenceGroup(params int[] heights){
+        var group=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,
+            Padding=new Padding(0,4,0,4),ColumnCount=1,RowCount=heights.Length};
+        group.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        foreach(int h in heights)group.RowStyles.Add(new RowStyle(SizeType.Absolute,h));
+        return group;
     }
     void ShowSettings(int initialTab=0){
         using(var d=new LinkdropWindow {Text="Linkdrop — Settings",Font=Font,ClientSize=new Size(680,650),StartPosition=FormStartPosition.CenterParent,MinimizeBox=false,MaximizeBox=false,ShowInTaskbar=false,BackColor=BackColor,AutoScaleMode=AutoScaleMode.Font}){
@@ -459,8 +476,8 @@ sealed class MainWindow : LinkdropWindow {
             strip.Controls.Add(generalTab,0,0);strip.Controls.Add(depTab,1,0);strip.Controls.Add(aboutTab,2,0);
             strip.Paint+=(a,b)=>{using(var pen=new Pen(UiTheme.Track))b.Graphics.DrawLine(pen,0,strip.Height-1,strip.Width,strip.Height-1);};shell.Controls.Add(strip,0,0);
             var pages=new Panel{Dock=DockStyle.Fill,Margin=new Padding(0,10,0,8),BorderStyle=BorderStyle.None};shell.Controls.Add(pages,0,1);
-            var general=new Panel{Dock=DockStyle.Fill,AutoScroll=true};
-            var about=new Panel{Dock=DockStyle.Fill,AutoScroll=true};
+            var general=new SettingsPage();
+            var about=new SettingsPage();
             pages.Controls.Add(general);pages.Controls.Add(about);pages.Controls.Add(dependencies);
             Action<int> showSection=delegate(int selected){
                 general.Visible=generalTab.Active=selected==0;
@@ -472,52 +489,58 @@ sealed class MainWindow : LinkdropWindow {
             d.FormClosing+=(a,b)=>{if(dependencies.Changing){b.Cancel=true;showSection(1);}};
             var theme=new RoundedCombo{AccessibleName="Appearance"};SetupCombo(theme,new[]{"System","Light","Dark"});theme.SelectedIndex=(int)UiTheme.Mode;
             var releases=new RoundedButton();StyleButton(releases,"View GitHub releases…",false);releases.Height=36;
-            about.Controls.Add(StackSections(SectionTitle("Linkdrop "+AppVersion+"  ·  Windows preview",false),
+            about.SetBody(StackSections(SectionTitle("Linkdrop "+AppVersion+"  ·  Windows preview",false),
                 SettingRow("Linkdrop updates","Check GitHub for newer versions.",releases),
                 SectionTitle("Licence",true),new Label{Text="GNU General Public License v3.0 or later",AutoSize=true}));
             releases.Click+=(a,b)=>{try{using(var launched=Process.Start(new ProcessStartInfo("https://github.com/divemost/divemost-linkdrop/releases"){UseShellExecute=true})){} }catch{MessageBox.Show(d,"Could not open GitHub releases.");}};
-            var t=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Padding=new Padding(0,4,0,4),ColumnCount=1,RowCount=12};
-            t.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
-            foreach(int h in new[]{48,24,40,24,40,24,40,60,78,40,32,42})t.RowStyles.Add(new RowStyle(SizeType.Absolute,h));
-
-            var intro=LabelOf("Linkdrop tries every download without signing in first. Save a sign-in method for videos that require an account.",10,false);intro.AutoEllipsis=false;t.Controls.Add(intro,0,0);
-            t.Controls.Add(LabelOf("How would you like to connect?",10,true),0,1);
-            var method=new RoundedCombo{AccessibleName="Sign-in method"};SetupCombo(method,new[]{"No sign-in fallback","Use an exported cookie file","Use my browser"});t.Controls.Add(method,0,2);
-            var browserLabel=LabelOf("Your web browser",9,true);t.Controls.Add(browserLabel,0,3);
-            var browser=new RoundedCombo{AccessibleName="Your web browser"};SetupCombo(browser,new string[0]);var kinds=BrowserKind.All();browser.Items.AddRange(kinds);if(kinds.Length>0)browser.SelectedIndex=0;t.Controls.Add(browser,0,4);
-            var profileLabel=LabelOf("Browser profile",9,true);t.Controls.Add(profileLabel,0,5);
-            var profile=new RoundedCombo{AccessibleName="Browser profile"};SetupCombo(profile,new string[0]);var pick=new RoundedButton();StyleButton(pick,"Browse...",false);
+            var t=PreferenceGroup(48,42,42,42,62,84,40,32,42);
+            var intro=LabelOf("Downloads start anonymously. Choose a sign-in method for YouTube videos that require an account.",10,false);
+            intro.AutoEllipsis=false;t.Controls.Add(intro,0,0);
+            var method=new RoundedCombo{AccessibleName="Sign-in method"};
+            SetupCombo(method,new[]{"No sign-in fallback","Use an exported cookie file","Use my browser"});
+            t.Controls.Add(PreferenceLine(LabelOf("Sign-in method",10,true),method),0,1);
+            var browser=new RoundedCombo{AccessibleName="Your web browser"};SetupCombo(browser,new string[0]);
+            var browserLine=PreferenceLine(LabelOf("Web browser",10,true),browser);t.Controls.Add(browserLine,0,2);
+            var profileLabel=LabelOf("Browser profile",10,true);
+            var profile=new RoundedCombo{AccessibleName="Browser profile",DropDownWidth=320};SetupCombo(profile,new string[0]);var pick=new RoundedButton();StyleButton(pick,"Browse...",false);
             var fileLabel=LabelOf("No cookie file selected",9,false);fileLabel.BackColor=UiTheme.Background;fileLabel.ForeColor=UiTheme.Text;
-            var profileRow=new TableLayoutPanel{Dock=DockStyle.Fill,Margin=new Padding(0),ColumnCount=2,RowCount=1};profileRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));profileRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,142));profileRow.RowStyles.Add(new RowStyle(SizeType.Percent,100));
+            var profileRow=new TableLayoutPanel{Dock=DockStyle.Fill,Margin=new Padding(0),ColumnCount=2,RowCount=1};profileRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));profileRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,108));profileRow.RowStyles.Add(new RowStyle(SizeType.Percent,100));
             // Exactly one control occupies the left cell at a time; the button owns its own column.
-            profileRow.Controls.Add(profile,0,0);profileRow.Controls.Add(pick,1,0);t.Controls.Add(profileRow,0,6);
-            var validation=LabelOf("",9,false);validation.AutoEllipsis=false;t.Controls.Add(validation,0,7);
-            var note=LabelOf("",9,false);note.AutoEllipsis=false;t.Controls.Add(note,0,8);
+            profileRow.Controls.Add(profile,0,0);profileRow.Controls.Add(pick,1,0);
+            var profileLine=PreferenceLine(profileLabel,profileRow);t.Controls.Add(profileLine,0,3);
+            var validation=LabelOf("",9,false);validation.AutoEllipsis=false;t.Controls.Add(validation,0,4);
+            var note=LabelOf("",9,false);note.AutoEllipsis=false;t.Controls.Add(note,0,5);
             var help=new RoundedButton();StyleButton(help,"How to export cookies",false);help.Click+=(a,b)=>ShowCookieHelp(d);
-            t.Controls.Add(help,0,9);
+            t.Controls.Add(help,0,6);
             string first=FirstVideoLink(url.Text)??"";
             var testLink=new TextBox{AccessibleName="Direct YouTube video link",Text=first};
             var testHint=LabelOf("",10,false);UiTheme.Role(testHint,"muted");
             var test=new RoundedButton();StyleButton(test,"Save and test access",false);
-            t.Controls.Add(testHint,0,10);t.Controls.Add(Line(new RoundedField(testLink),test,190),0,11);
-            var at=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,Padding=new Padding(0,4,0,4),ColumnCount=1,RowCount=12};at.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));foreach(int h in new[]{42,24,40,34,34,24,40,24,40,68,32,42})at.RowStyles.Add(new RowStyle(SizeType.Absolute,h));
-            var explanation=LabelOf("Leave these settings unchanged unless a download fails and you need to troubleshoot.",10,false);explanation.AutoEllipsis=false;at.Controls.Add(explanation,0,0);
-            at.Controls.Add(LabelOf("Player client",10,true),0,1);
-            var c=new RoundedCombo();SetupCombo(c,ClientLabels);c.SelectedIndex=Math.Max(0,Array.IndexOf(ClientIds,selectedClient));at.Controls.Add(c,0,2);
-            var f=new ThemeCheckBox{Text="Retry with alternative clients if extraction fails",Checked=autoFallback,Dock=DockStyle.Fill};at.Controls.Add(f,0,3);
-            var v=new ThemeCheckBox{Text="Detailed diagnostics (anonymous attempts only)",Checked=diagnostics,Dock=DockStyle.Fill};at.Controls.Add(v,0,4);
-            at.Controls.Add(LabelOf("Video codec (source)",10,true),0,5);
-            var vc=new RoundedCombo();SetupCombo(vc,new[]{"Automatic","H.264 / AVC (widely compatible)","VP9","AV1"});vc.SelectedIndex=videoCodec;at.Controls.Add(vc,0,6);
-            at.Controls.Add(LabelOf("Audio codec (source)",10,true),0,7);
-            var ac=new RoundedCombo();SetupCombo(ac,new[]{"Automatic","AAC","Opus"});ac.SelectedIndex=audioCodec;at.Controls.Add(ac,0,8);
-            var codecHelp=LabelOf("Source codecs are strict choices. Choose MKV for VP9 / Opus video downloads. Audio-only downloads may convert to the chosen output format; select Original audio to avoid conversion.",9,false);codecHelp.AutoEllipsis=false;at.Controls.Add(codecHelp,0,9);
+            t.Controls.Add(testHint,0,7);t.Controls.Add(Line(new RoundedField(testLink),test,190),0,8);
+            var at=PreferenceGroup(34,42,34,34,42,42,54,32,42);
+            var explanation=LabelOf("Leave these settings unchanged unless you need to troubleshoot.",10,false);
+            explanation.AutoEllipsis=false;at.Controls.Add(explanation,0,0);
+            var c=new RoundedCombo{AccessibleName="Player client"};SetupCombo(c,ClientLabels);c.SelectedIndex=Math.Max(0,Array.IndexOf(ClientIds,selectedClient));
+            at.Controls.Add(PreferenceLine(LabelOf("Player client",10,true),c),0,1);
+            var f=new ThemeCheckBox{Text="Retry with alternative clients if extraction fails",Checked=autoFallback,Dock=DockStyle.Fill};at.Controls.Add(f,0,2);
+            var v=new ThemeCheckBox{Text="Detailed diagnostics (anonymous attempts only)",Checked=diagnostics,Dock=DockStyle.Fill};at.Controls.Add(v,0,3);
+            var vc=new RoundedCombo{AccessibleName="Video codec"};SetupCombo(vc,new[]{"Automatic","H.264 / AVC (widely compatible)","VP9","AV1"});vc.SelectedIndex=videoCodec;
+            at.Controls.Add(PreferenceLine(LabelOf("Video codec (source)",10,true),vc),0,4);
+            var ac=new RoundedCombo{AccessibleName="Audio codec"};SetupCombo(ac,new[]{"Automatic","AAC","Opus"});ac.SelectedIndex=audioCodec;
+            at.Controls.Add(PreferenceLine(LabelOf("Audio codec (source)",10,true),ac),0,5);
+            var codecHelp=LabelOf("Choose MKV for VP9 or Opus video downloads. Select Original audio to avoid audio conversion.",9,false);
+            codecHelp.AutoEllipsis=false;at.Controls.Add(codecHelp,0,6);
             var formatLink=new TextBox{AccessibleName="Video link for format inspection",Text=first};
             var formatHint=LabelOf("",10,false);UiTheme.Role(formatHint,"muted");
             var inspectHere=new RoundedButton();StyleButton(inspectHere,"List available formats",false);
-            at.Controls.Add(formatHint,0,10);at.Controls.Add(Line(new RoundedField(formatLink),inspectHere,190),0,11);
-            general.Controls.Add(StackSections(SectionTitle("General",false),SettingRow("Appearance","Choose the colour theme.",theme),
+            at.Controls.Add(formatHint,0,7);at.Controls.Add(Line(new RoundedField(formatLink),inspectHere,190),0,8);
+            general.SetBody(StackSections(SectionTitle("General",false),SettingRow("Appearance","Choose the colour theme.",theme),
                 SectionTitle("Cookies && sign-in",true),t,SectionTitle("Advanced",true),at));
-            var ok=new RoundedButton();StyleButton(ok,"Save",true);var back=new RoundedButton{DialogResult=DialogResult.Cancel};StyleButton(back,"Cancel",false);var dialogActions=Line(ok,back,108);dialogActions.Padding=new Padding(0,9,0,0);dialogActions.Margin=new Padding(0,0,18,0);dialogActions.Paint+=(a,b)=>{using(var pen=new Pen(UiTheme.Track))b.Graphics.DrawLine(pen,0,0,dialogActions.Width,0);};shell.Controls.Add(dialogActions,0,2);d.AcceptButton=ok;d.CancelButton=back;
+            var ok=new RoundedButton();StyleButton(ok,"Save",true);
+            var back=new RoundedButton{DialogResult=DialogResult.Cancel};StyleButton(back,"Cancel",false);
+            var dialogActions=Line(new Panel(),Line(back,ok,122),236);
+            ok.Margin=new Padding(8,3,0,4);
+            dialogActions.Padding=new Padding(0,9,0,0);dialogActions.Margin=new Padding(0,0,18,0);dialogActions.Paint+=(a,b)=>{using(var pen=new Pen(UiTheme.Track))b.Graphics.DrawLine(pen,0,0,dialogActions.Width,0);};shell.Controls.Add(dialogActions,0,2);d.AcceptButton=ok;d.CancelButton=back;
             foreach(var combo in new[]{method,browser,profile,c,vc,ac})combo.Margin=new Padding(0,3,0,3);
             help.Margin=new Padding(0,3,0,3);
             pick.Margin=new Padding(8,3,0,3);profile.Margin=new Padding(0,3,0,3);
@@ -528,11 +551,31 @@ sealed class MainWindow : LinkdropWindow {
             validation.TextAlign=ContentAlignment.TopLeft;validation.Padding=new Padding(0,8,0,0);
             note.TextAlign=ContentAlignment.TopLeft;note.Padding=new Padding(0,4,0,0);
             codecHelp.TextAlign=ContentAlignment.TopLeft;codecHelp.Padding=new Padding(0,7,0,0);UiTheme.Role(codecHelp,"muted");
-            string chosen=cookieFile;var pref=browserSpec!=null?new[]{savedBrowserName,browserSpec.Substring("firefox:".Length)}:ReadBrowserPreference();bool doTest=false,doInspect=false;
-            if(pref.Length==2){for(int i=0;i<kinds.Length;i++)if(kinds[i].Name==pref[0]){browser.SelectedIndex=i;break;}}
-            Action populate=delegate{profile.Items.Clear();var k=browser.SelectedItem as BrowserKind;if(k==null)return;foreach(string path in k.Profiles())profile.Items.Add(new BrowserProfile(path));if(profile.Items.Count>0)profile.SelectedIndex=0;};
-            populate();
-            if(pref.Length==2){var k=browser.SelectedItem as BrowserKind;if(k!=null&&k.Name==pref[0]&&k.HasStore(pref[1])){int found=-1;for(int i=0;i<profile.Items.Count;i++)if(String.Equals(((BrowserProfile)profile.Items[i]).PathValue,pref[1],StringComparison.OrdinalIgnoreCase))found=i;if(found<0)found=profile.Items.Add(new BrowserProfile(pref[1]));profile.SelectedIndex=found;}}
+            // A missing saved profile stays unavailable until an explicit selection.
+            string chosen=cookieFile;bool doTest=false,doInspect=false;
+            bool browsersLoaded=false;
+            Action populate=delegate{
+                profile.Items.Clear();
+                var kind=browser.SelectedItem as BrowserKind;
+                if(kind==null)return;
+                foreach(string path in kind.Profiles())profile.Items.Add(new BrowserProfile(path));
+                // Never substitute the first detected profile for a missing saved one.
+                var pref=browserSpec!=null?new[]{savedBrowserName,browserSpec.Substring("firefox:".Length)}:ReadBrowserPreference();
+                if(pref.Length!=2||pref[0]!=kind.Name||!kind.HasStore(pref[1]))return;
+                foreach(BrowserProfile entry in profile.Items){
+                    if(String.Equals(entry.PathValue,pref[1],StringComparison.OrdinalIgnoreCase)){
+                        profile.SelectedItem=entry;return;
+                    }
+                }
+                profile.SelectedIndex=profile.Items.Add(new BrowserProfile(pref[1]));
+            };
+            Action loadBrowsers=delegate{
+                if(browsersLoaded)return;
+                browsersLoaded=true;
+                var kinds=BrowserKind.All();
+                browser.Items.AddRange(kinds);
+                if(kinds.Length>0)browser.SelectedIndex=Math.Max(0,Array.FindIndex(kinds,k=>k.Name==savedBrowserName));
+            };
             Action checks=delegate{
                 string issue=dependencies.Changing?"Wait for the current tool change to finish.":dependencies.DownloaderPending?"Checking yt-dlp…":dependencies.Downloader==null?"Check yt-dlp on the Dependencies tab.":null;
                 bool selected=method.SelectedIndex==2?profile.SelectedItem!=null:method.SelectedIndex==1&&chosen!=null;
@@ -547,12 +590,12 @@ sealed class MainWindow : LinkdropWindow {
             float signScale=1;
             Action refresh=delegate{
                 bool useBrowser=method.SelectedIndex==2,useFile=method.SelectedIndex==1;
-                browser.Visible=browserLabel.Visible=useBrowser;browser.Enabled=kinds.Length>0;profileLabel.Visible=profileRow.Visible=useBrowser||useFile;v.Enabled=true;
+                browserLine.Visible=useBrowser;browser.Enabled=browser.Items.Count>0;profileLine.Visible=useBrowser||useFile;
                 // Collapsed fields must not remain in the tab order.
                 bool signIn=useBrowser||useFile;
-                int[] heights={useBrowser?24:0,useBrowser?40:0,signIn?24:0,signIn?40:0,signIn?62:0,
-                    useBrowser?84:useFile?62:0,useFile?40:0,signIn?32:0,signIn?42:0};
-                for(int i=0;i<heights.Length;i++)t.RowStyles[i+3].Height=heights[i]*signScale;
+                int[] heights={useBrowser?42:0,signIn?42:0,signIn?62:0,
+                    useBrowser?(browser.Items.Count>0?84:42):useFile?62:0,useFile?40:0,signIn?32:0,signIn?42:0};
+                for(int i=0;i<heights.Length;i++)t.RowStyles[i+2].Height=heights[i]*signScale;
                 help.Visible=useFile;pick.Enabled=useFile||browser.SelectedItem!=null;
                 validation.Visible=note.Visible=testHint.Visible=test.Parent.Visible=signIn;
                 checks();
@@ -564,16 +607,18 @@ sealed class MainWindow : LinkdropWindow {
                 if(useBrowser){
                     var k=browser.SelectedItem as BrowserKind;
                     if(k==null){validation.Text="No supported browser detected. Install Firefox or LibreWolf, open it once, sign in, then reopen this window. Or use a cookie file.";note.Text="Only Firefox and LibreWolf support direct browser sign-in in this version.";}
-                    else{validation.Text=profile.SelectedItem==null?"No profile found. Sign into YouTube in "+k.Name+", then reopen this window. To find a custom profile, open about:profiles in that browser and select its Root Directory using Browse.":"Sign into YouTube in "+k.Name+" using this profile before testing.";note.Text="Privacy: saving authorizes future sign-in retries and explicit tests using this profile, including across restarts. yt-dlp may read cookies for other sites. Use your own dedicated profile. Select No sign-in fallback to revoke access.";}
+                    else{validation.Text=profile.SelectedItem==null?(browserSpec!=null?"Saved profile unavailable. Choose a profile to replace it, or select No sign-in fallback to clear it.":"Choose a profile or browse to its root folder. You can find it in about:profiles."):"Sign into YouTube in "+k.Name+" using this profile before testing.";note.Text="Privacy: saving authorizes future sign-in retries and explicit tests using this profile, including across restarts. yt-dlp may read cookies for other sites. Use your own dedicated profile. Select No sign-in fallback to revoke access.";}
                 }
                 else if(useFile){note.Text="Cookie files are sensitive. Only the file location is remembered. Linkdrop reads it on a sign-in retry or explicit test. Select No sign-in fallback to revoke access.";if(chosen==null)validation.Text="Select a Netscape-format cookie file.";else try{var report=CookieFile.Read(chosen);validation.Text=report.Summary;UiTheme.Role(validation,report.Usable?"success":"error");validation.ForeColor=report.Usable?teal:UiTheme.Error;}catch{validation.Text="Cannot read cookie file. Export again.";UiTheme.Role(validation,"error");validation.ForeColor=UiTheme.Error;}}
                 else{validation.Text="No browser or cookie-file access. Saving clears any remembered sign-in method.";note.Text="You can download public videos without signing in. If YouTube requires verification, choose one of the sign-in options.";}
             };
-            browser.SelectedIndexChanged+=(a,b)=>{populate();refresh();};profile.SelectedIndexChanged+=(a,b)=>refresh();method.SelectedIndexChanged+=(a,b)=>refresh();
+            browser.SelectedIndexChanged+=(a,b)=>{populate();refresh();};profile.SelectedIndexChanged+=(a,b)=>refresh();method.SelectedIndexChanged+=(a,b)=>{if(method.SelectedIndex==2)loadBrowsers();refresh();};
             pick.Click+=(a,b)=>{if(method.SelectedIndex==2){using(var dlg=new FolderBrowserDialog()){dlg.Description="Select the browser profile folder (not the cookie database file)";if(dlg.ShowDialog(d)==DialogResult.OK){var k=browser.SelectedItem as BrowserKind;if(k==null||!k.HasStore(dlg.SelectedPath)){MessageBox.Show(d,"No compatible cookie store found in this profile folder. Check the browser and profile path.","Browser profile",MessageBoxButtons.OK,MessageBoxIcon.Warning);return;}profile.SelectedIndex=profile.Items.Add(new BrowserProfile(dlg.SelectedPath));}}}else if(method.SelectedIndex==1){using(var dlg=new OpenFileDialog{Filter="Cookie text files (*.txt)|*.txt|All files (*.*)|*.*",CheckFileExists=true,Multiselect=false})if(dlg.ShowDialog(d)==DialogResult.OK){chosen=dlg.FileName;refresh();}}};
             Func<bool> commit=delegate{
                 string spec=null,saveMethod="none",savePath=null;
-                if(method.SelectedIndex==2){var k=browser.SelectedItem as BrowserKind;var pr=profile.SelectedItem as BrowserProfile;if(k==null||pr==null||!k.HasStore(pr.PathValue)){MessageBox.Show(d,"Choose a detected browser and a valid profile first.","YouTube sign-in",MessageBoxButtons.OK,MessageBoxIcon.Warning);return false;}if(pr.PathValue.Contains("::")){MessageBox.Show(d,"Unsupported profile path.");return false;}spec=k.Engine+":"+pr.PathValue;saveMethod=k.Name;savePath=pr.PathValue;}
+                bool keepMissing=method.SelectedIndex==2&&browserSpec!=null&&profile.SelectedItem==null;
+                if(keepMissing){spec=browserSpec;saveMethod=savedBrowserName;savePath=spec.Substring("firefox:".Length);}
+                else if(method.SelectedIndex==2){var k=browser.SelectedItem as BrowserKind;var pr=profile.SelectedItem as BrowserProfile;if(k==null||pr==null||!k.HasStore(pr.PathValue)){MessageBox.Show(d,"Choose a detected browser and a valid profile first.","YouTube sign-in",MessageBoxButtons.OK,MessageBoxIcon.Warning);return false;}if(pr.PathValue.Contains("::")){MessageBox.Show(d,"Unsupported profile path.");return false;}spec=k.Engine+":"+pr.PathValue;saveMethod=k.Name;savePath=pr.PathValue;}
                 if(method.SelectedIndex==1){try{if(chosen==null||!CookieFile.Read(chosen).Usable)throw new IOException();}catch{MessageBox.Show(d,"Select a usable cookie file first.","Cookie validation",MessageBoxButtons.OK,MessageBoxIcon.Warning);return false;}}
                 if(method.SelectedIndex==1){saveMethod="file";savePath=chosen;}
                 try{PersistSignIn(saveMethod,savePath);}catch{MessageBox.Show(d,"Could not save sign-in settings. Check your Windows user permissions.","Sign-in settings",MessageBoxButtons.OK,MessageBoxIcon.Warning);return false;}
@@ -586,9 +631,11 @@ sealed class MainWindow : LinkdropWindow {
             inspectHere.Click+=(a,b)=>{if(inspectHere.Enabled){checkUrl=CheckLink(formatLink.Text);doInspect=true;d.DialogResult=DialogResult.OK;}};
             method.SelectedIndex=browserSpec!=null?2:cookieFile!=null?1:0;refresh();UiTheme.Apply(d);
             d.Load+=(a,b)=>{signScale=t.RowStyles[0].Height/48f;refresh();var work=Screen.FromControl(this).WorkingArea;int w=Math.Min(d.Width,Math.Max(1,work.Width-24));int h=Math.Min(d.Height,Math.Max(1,work.Height-24));if(d.Width!=w||d.Height!=h)d.Size=new Size(w,h);};
+            var wheel=new SettingsWheel(d,()=>general.Visible?general:about.Visible?about:dependencies.Page);
+            Application.AddMessageFilter(wheel);
             dependencies.Changed+=checks;
             try{d.ShowDialog(this);}
-            finally{dependencies.Changed-=checks;dependencies.Visible=false;pages.Controls.Remove(dependencies);}
+            finally{Application.RemoveMessageFilter(wheel);dependencies.Changed-=checks;dependencies.Visible=false;pages.Controls.Remove(dependencies);}
             if(d.DialogResult==DialogResult.OK&&(doTest||doInspect))StartOperation(true,doTest,checkUrl);
         }
     }

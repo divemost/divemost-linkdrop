@@ -29,6 +29,7 @@ sealed class ToolWindow : Panel {
     bool working; string winget; bool catalogOk;
     readonly Button updateAll=new RoundedButton(); Tool activeTool;
     readonly Form owner;
+    internal readonly SettingsPage Page=new SettingsPage();
     public event Action Changed;
     public bool Changing {get; private set;}
     public bool Checking {get{return working;}}
@@ -54,10 +55,10 @@ sealed class ToolWindow : Panel {
         refresh.Text="Check again";refresh.Dock=DockStyle.Fill;refresh.Click+=(s,e)=>Scan();
         updateAll.Text="Update all";updateAll.Dock=DockStyle.Fill;updateAll.Click+=(s,e)=>UpdateAll();
         top.Controls.Add(summary,0,0);top.Controls.Add(updateAll,1,0);top.Controls.Add(refresh,2,0);
-        var scroll=new Panel{Dock=DockStyle.Fill,AutoScroll=true};
-        Controls.Add(scroll);Controls.Add(top);
+        top.Padding=new Padding(0,0,18,0);
+        Controls.Add(Page);Controls.Add(top);
         var root=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=1,RowCount=10};
-        scroll.Controls.Add(root);root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
+        root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         foreach(int h in new[]{46,58,58,58,58,28,106,26,12,26})root.RowStyles.Add(new RowStyle(SizeType.Absolute,h));
         var hint=new Label{Dock=DockStyle.Fill,TextAlign=ContentAlignment.MiddleLeft,Text="Some YouTube videos need a JavaScript runtime. Deno 2.3+ is preferred. Node.js 22+ also works. Only one is needed."};
         UiTheme.Role(hint,"muted");root.Controls.Add(hint,0,0);
@@ -76,6 +77,7 @@ sealed class ToolWindow : Panel {
         progress.Dock=DockStyle.Fill;progress.Margin=new Padding(0,2,0,2);progress.AccessibleName="Dependency progress";root.Controls.Add(progress,0,8);
         transferStatus.Dock=DockStyle.Fill;transferStatus.TextAlign=ContentAlignment.MiddleLeft;transferStatus.AutoEllipsis=true;UiTheme.Role(transferStatus,"muted");root.Controls.Add(transferStatus,0,9);
         transferTimer.Tick+=(s,e)=>RefreshTransfer();Disposed+=(s,e)=>transferTimer.Dispose();
+        Page.SetBody(root);
         refresh.Enabled=updateAll.Enabled=false;
     }
     void Notify(){if(Changed!=null)Changed();}

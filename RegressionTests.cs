@@ -12,8 +12,27 @@ static class RegressionTests {
     [DllImport("shell32.dll",SetLastError=true,CharSet=CharSet.Unicode)]static extern IntPtr CommandLineToArgvW(string command,out int argc);
     [DllImport("kernel32.dll")]static extern IntPtr LocalFree(IntPtr p);
     static void QuoteRoundTrip(string value){int count;IntPtr p=CommandLineToArgvW("test.exe "+MainWindow.Quote(value),out count);if(p==IntPtr.Zero)throw new Exception("CommandLineToArgvW failed");try{Check(count==2&&Marshal.PtrToStringUni(Marshal.ReadIntPtr(p,IntPtr.Size))==value,"Argument quoting round-trip #"+(checks+1));}finally{LocalFree(p);}}
-    static int Main(){
+    static void CheckSettingsScrolling(){
+        using(var page=new SettingsPage()){
+            page.Size=new System.Drawing.Size(460,220);
+            var contents=new System.Windows.Forms.Panel{Height=600};
+            page.SetBody(contents);
+            page.ScrollTo(10000);
+            Check(contents.Parent.Top==-380,"Scroll to bottom without passing the final row");
+            page.ScrollTo(-1);
+            Check(contents.Parent.Top==0,"Clamp Settings scroll at top");
+            page.Wheel(-60);
+            Check(contents.Parent.Top==0,"Accumulate fractional wheel input");
+            page.Wheel(-60);
+            if(System.Windows.Forms.SystemInformation.MouseWheelScrollLines!=0)
+                Check(contents.Parent.Top<0,"Wheel scrolls the Settings body");
+            contents.Height=140;
+            Check(contents.Parent.Top==0,"Collapsing preferences resets an out-of-range scroll offset");
+        }
+    }
+    [STAThread] static int Main(){
         try{
+            CheckSettingsScrolling();
             foreach(string value in new[]{"","space path","C:\\folder with space\\","a\"b","x\\\\\"y","日本語 – español","--dangerous-looking","a&b|c%"})QuoteRoundTrip(value);
             string id="dQw4w9WgXcQ",canonical="https://www.youtube.com/watch?v="+id;
             foreach(string link in new[]{canonical,"https://youtu.be/"+id,"https://www.youtube.com/shorts/"+id,"https://www.youtube.com/live/"+id})Check(MainWindow.VideoLink(link)==canonical,"Canonical video URL");

@@ -176,6 +176,8 @@ internal sealed class RoundedCombo : ComboBox {
     bool hover;
     internal RoundedCombo(){DropDownStyle=ComboBoxStyle.DropDownList;DrawMode=DrawMode.OwnerDrawFixed;FlatStyle=FlatStyle.Flat;}
     protected override void WndProc(ref Message m){
+        // Never let an unhandled wheel message select a different item.
+        if(m.Msg==0x20A){m.Result=IntPtr.Zero;return;}
         base.WndProc(ref m);
         if(UiTheme.HighContrast||IsDisposed||!IsHandleCreated||Width<12||Height<8)return;
         if(m.Msg==WM_PAINT){using(var g=Graphics.FromHwnd(Handle))PaintClosed(g);}
