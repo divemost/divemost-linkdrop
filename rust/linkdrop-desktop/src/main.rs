@@ -5,6 +5,8 @@ mod browser_profiles;
 mod linux_theme;
 mod settings;
 mod views;
+#[cfg(windows)]
+mod windows_frame;
 use iced::widget::image;
 use iced::{clipboard, theme, window, Color, Size, Subscription, Task, Theme};
 use linkdrop_core::{
@@ -24,7 +26,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-// Original settings artwork, embedded at compile time.
+const LOGO: &[u8] = include_bytes!("../../../Linkdrop.png");
+fn window_icon() -> window::Icon {
+    let rgba = ::image::load_from_memory(LOGO)
+        .expect("Embedded Linkdrop logo")
+        .into_rgba8();
+    let (width, height) = rgba.dimensions();
+    window::icon::from_rgba(rgba.into_raw(), width, height).expect("RGBA window icon")
+}
 
 const CONTENT: &[&str] = &["Video + audio", "Video only", "Audio only"];
 const VIDEO: &[&str] = &["MP4", "MKV"];
@@ -70,6 +79,8 @@ enum Message {
     LinuxSystemTheme(Option<bool>),
     CloseRequested(window::Id),
     WindowResized(Size),
+    #[cfg(windows)]
+    Frame(windows_frame::Action),
     Links(String),
     Paste,
     Pasted(Option<String>),
@@ -134,6 +145,8 @@ struct App {
     logo: image::Handle,
     chevrons: [image::Handle; 4],
     window_size: Size,
+    #[cfg(windows)]
+    frame: windows_frame::Frame,
     initial_install_attempted: bool,
     #[cfg(target_os = "linux")]
     theme_query_pending: bool,
@@ -199,7 +212,7 @@ impl App {
             system_dark: false,
             #[cfg(target_os = "linux")]
             theme_query_pending: false,
-            logo: image::Handle::from_bytes(include_bytes!("../../../Linkdrop.png").as_slice()),
+            logo: image::Handle::from_bytes(LOGO),
             chevrons: [
                 chevron(false, false),
                 chevron(false, true),
@@ -207,6 +220,8 @@ impl App {
                 chevron(true, true),
             ],
             window_size: Size::new(840., 540.),
+            #[cfg(windows)]
+            frame: windows_frame::Frame::default(),
             initial_install_attempted: false,
         }
     }
@@ -245,6 +260,10 @@ impl App {
             window::close_requests().map(Message::CloseRequested),
             window::resize_events().map(|(_, size)| Message::WindowResized(size)),
         ];
+        #[cfg(windows)]
+        subscriptions.push(
+            window::open_events().map(|id| Message::Frame(windows_frame::Action::Opened(id))),
+        );
         #[cfg(not(target_os = "linux"))]
         subscriptions.push(iced::system::theme_changes().map(Message::SystemTheme));
         #[cfg(target_os = "linux")]
@@ -829,7 +848,16 @@ impl App {
             }
             Message::Start => self.start(Purpose::Download),
             Message::Cancel => self.cancel(),
-            Message::WindowResized(size) => self.window_size = size,
+            #[cfg(windows)]
+            Message::Frame(action) => return self.frame.update(action).map(Message::Frame),
+            Message::WindowResized(size) => {
+                self.window_size = size;
+                #[cfg(windows)]
+                if let Some(id) = self.frame.id {
+                    return window::is_maximized(id)
+                        .map(|state| Message::Frame(windows_frame::Action::Maximized(state)));
+                }
+            }
             Message::ToggleDetails => self.details = !self.details,
             Message::ShowSettings(page) => {
                 if self.downloading() {
@@ -1059,6 +1087,13 @@ fn main() -> iced::Result {
     .window(window::Settings {
         size: Size::new(840., 540.),
         min_size: Some(Size::new(700., 480.)),
+        icon: Some(window_icon()),
+        decorations: !cfg!(windows),
+        #[cfg(windows)]
+        platform_specific: window::settings::PlatformSpecific {
+            undecorated_shadow: true,
+            ..Default::default()
+        },
         exit_on_close_request: false,
         ..Default::default()
     })

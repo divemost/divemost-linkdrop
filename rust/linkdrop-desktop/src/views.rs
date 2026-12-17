@@ -322,39 +322,57 @@ impl App {
             .height(Length::Fill)
             .into()
         };
+        #[cfg(windows)]
+        if let Some(id) = self.frame.id {
+            return column![self.title_bar(id), body]
+                .height(Length::Fill)
+                .into();
+        }
         body
+    }
+
+    fn integrated_title(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.frame.id.is_some()
+        }
+        #[cfg(not(windows))]
+        {
+            false
+        }
     }
 
     fn compact_details(&self) -> bool {
         self.page == Page::Main && self.details && self.window_size.height < 670.
     }
 
-    fn main_page(&self) -> Element<'_, Message> {
-        let busy = self.downloading();
-        let ready = self.can_start();
+    fn brand_row(&self) -> Element<'_, Message> {
         let icon = image(image::Handle::from_bytes(if self.dark() {
             GEAR_DARK
         } else {
             GEAR_LIGHT
         }))
-        .width(22)
-        .height(22);
-        let gear_btn = button(icon)
-            .padding(7)
-            .style(|theme, status| button_style(theme, status, false));
-        let gear_btn = if busy {
+        .width(18)
+        .height(18);
+        let gear_btn = button(icon).padding(9).style(button::text);
+        let gear_btn = if self.downloading() {
             gear_btn
         } else {
             gear_btn.on_press(Message::ShowSettings(Page::Preferences))
         };
-        let title = row![
+        row![
             image(self.logo.clone()).width(46).height(46),
             text("Linkdrop").size(30),
             space::horizontal(),
             gear_btn
         ]
         .spacing(12)
-        .align_y(iced::Alignment::Center);
+        .align_y(iced::Alignment::Center)
+        .into()
+    }
+    fn main_page(&self) -> Element<'_, Message> {
+        let busy = self.downloading();
+        let ready = self.can_start();
         let mut url = text_input("Paste video links", &self.links).padding(8);
         let mut folder = text_input("Select a folder", &self.folder).padding(8);
         if !busy {
@@ -393,7 +411,7 @@ impl App {
         .spacing(12);
         let compact = self.compact_details();
         let mut layout = column![
-            title,
+            (!self.integrated_title()).then(|| self.brand_row()),
             (!compact).then(|| text(
                 "Save video or audio from supported websites. Cookies are optional."
             )
@@ -522,7 +540,7 @@ impl App {
             _ => self.preferences(),
         };
         column![
-            text("Settings").size(23),
+            (!self.integrated_title()).then(|| text("Settings").size(23)),
             tabs,
             scrollable(body)
                 .id("settings-body")
