@@ -4,7 +4,8 @@ LINKDROP 0.24.1 | Windows desktop downloader
 INSTALL (RECOMMENDED)
 - Run Linkdrop-0.24.1-Windows-Setup.exe. It installs for your Windows account
   only, into %LOCALAPPDATA%\Programs\Linkdrop, with no administrator prompt,
-  and adds Linkdrop to the Start menu (desktop shortcut optional).
+  and lets you choose shortcuts. Start menu is checked by default.
+  Desktop is unchecked by default.
 - The preview is unsigned. SmartScreen may ask you to confirm.
   Compare the file with SHA256SUMS.txt from the release first.
 - Installing a newer version over an existing one keeps your settings.

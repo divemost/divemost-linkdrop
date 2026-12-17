@@ -55,10 +55,12 @@ VIAddVersionKey "LegalCopyright" "GPL-3.0-or-later"
 ; Keep STAGE absolute (CI passes $PWD/stage).
 !define MUI_ICON "../Linkdrop.ico"
 !define MUI_UNICON "../Linkdrop.ico"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "Linkdrop-wizard.bmp"
+!define MUI_WELCOMEFINISHPAGE_BITMAP_STRETCH "FitControl"
 !define MUI_ABORTWARNING
 !define MUI_COMPONENTSPAGE_NODESC
 
-!define MUI_WELCOMEPAGE_TEXT "This installs ${APP_NAME} ${VERSION} for your Windows account only. No administrator rights are needed.$\r$\n$\r$\nyt-dlp, FFmpeg and Deno are not included. ${APP_NAME} checks for them on first start and can install them through WinGet.$\r$\n$\r$\nThis preview is not code-signed, so Windows SmartScreen may warn before it runs.$\r$\n$\r$\n$_CLICK"
+!define MUI_WELCOMEPAGE_TEXT "This installs ${APP_NAME} ${VERSION} for your Windows account only. No administrator rights are needed.$\r$\n$\r$\nDownloads need yt-dlp, FFmpeg and FFprobe. Linkdrop checks for them at startup. Deno or Node.js is optional.$\r$\n$\r$\nThis preview is not code-signed, so Windows SmartScreen may warn before it runs.$\r$\n$\r$\n$_CLICK"
 !insertmacro MUI_PAGE_WELCOME
 ; GPL is a licence grant, not an agreement the user must accept.
 !define MUI_LICENSEPAGE_TEXT_TOP "${APP_NAME} is free software under the GNU General Public License v3 or later."
@@ -102,6 +104,31 @@ FunctionEnd
 !insertmacro DEFINE_CHECK_NOT_RUNNING ""
 !insertmacro DEFINE_CHECK_NOT_RUNNING "un."
 
+; Remember only shortcuts created here. Preserve existing or replaced shortcuts.
+!macro RemoveShortcut folder key
+  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "${key}"
+  ${If} $0 != ""
+    ClearErrors
+    GetFileTime "${folder}\${APP_NAME}.lnk" $1 $2
+    ${IfNot} ${Errors}
+    ${AndIf} $0 == "$1:$2"
+      Delete "${folder}\${APP_NAME}.lnk"
+    ${EndIf}
+    DeleteRegValue HKCU "${UNINSTALL_KEY}" "${key}"
+  ${EndIf}
+!macroend
+
+!macro AddShortcut folder key
+  ${IfNot} ${FileExists} "${folder}\${APP_NAME}.lnk"
+    ClearErrors
+    CreateShortcut "${folder}\${APP_NAME}.lnk" "$INSTDIR\Linkdrop.exe" "" "$INSTDIR\Linkdrop.exe" 0
+    ${IfNot} ${Errors}
+      GetFileTime "${folder}\${APP_NAME}.lnk" $1 $2
+      WriteRegStr HKCU "${UNINSTALL_KEY}" "${key}" "$1:$2"
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 Section "${APP_NAME}" SecApp
   SectionIn RO
   SetShellVarContext current
@@ -113,7 +140,9 @@ Section "${APP_NAME}" SecApp
   File "${STAGE}/THIRD-PARTY-NOTICES.md"
   WriteUninstaller "$INSTDIR\Uninstall Linkdrop.exe"
 
-  CreateShortcut "$SMPROGRAMS\${APP_NAME}.lnk" "$INSTDIR\Linkdrop.exe" "" "$INSTDIR\Linkdrop.exe" 0
+  ; Reconcile previous selections on reinstall, including newly unchecked ones.
+  !insertmacro RemoveShortcut "$SMPROGRAMS" "StartMenuShortcut"
+  !insertmacro RemoveShortcut "$DESKTOP" "DesktopShortcut"
 
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP_NAME}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
@@ -130,17 +159,22 @@ Section "${APP_NAME}" SecApp
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" "$0"
 SectionEnd
 
+Section "Start menu shortcut" SecStartMenu
+  SetShellVarContext current
+  !insertmacro AddShortcut "$SMPROGRAMS" "StartMenuShortcut"
+SectionEnd
+
 Section /o "Desktop shortcut" SecDesktop
   SetShellVarContext current
-  CreateShortcut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\Linkdrop.exe" "" "$INSTDIR\Linkdrop.exe" 0
+  !insertmacro AddShortcut "$DESKTOP" "DesktopShortcut"
 SectionEnd
 
 Section "un.${APP_NAME}" UnSecApp
   SectionIn RO
   SetShellVarContext current
   Call un.CheckNotRunning
-  Delete "$SMPROGRAMS\${APP_NAME}.lnk"
-  Delete "$DESKTOP\${APP_NAME}.lnk"
+  !insertmacro RemoveShortcut "$SMPROGRAMS" "StartMenuShortcut"
+  !insertmacro RemoveShortcut "$DESKTOP" "DesktopShortcut"
   ; Known files only; RMDir without /r leaves any user-added "tools" folder.
   Delete "$INSTDIR\Linkdrop.exe"
   Delete "$INSTDIR\README.txt"
@@ -151,13 +185,15 @@ Section "un.${APP_NAME}" UnSecApp
   DeleteRegKey HKCU "${UNINSTALL_KEY}"
 SectionEnd
 
-; Off by default: keeps appearance, saved sign-in choice and the first-run marker
-; for a later reinstall. Cookie values are never stored by the app; this removes
-; only its settings and any leftover temporary session folders.
+; Only remove named preferences. Never recurse through a user-owned directory.
 Section /o "un.Settings and saved sign-in choice" UnSecData
   SetShellVarContext current
-  StrCmp "$LOCALAPPDATA" "" skipdata
-  RMDir /r "$LOCALAPPDATA\Linkdrop"
-  skipdata:
-  DeleteRegKey HKCU "${DATA_KEY}"
+  ${If} $LOCALAPPDATA != ""
+    Delete "$LOCALAPPDATA\Linkdrop\setup-v1.complete"
+    Delete "$LOCALAPPDATA\Linkdrop\browser-preference.txt"
+    RMDir "$LOCALAPPDATA\Linkdrop"
+  ${EndIf}
+  DeleteRegKey HKCU "${DATA_KEY}\Appearance"
+  DeleteRegKey HKCU "${DATA_KEY}\SignIn"
+  DeleteRegKey /ifempty HKCU "${DATA_KEY}"
 SectionEnd
