@@ -59,6 +59,8 @@ static class Program {
     }
 }
 sealed class MainWindow : Form {
+    // The one place the app version lives in code; keep in step with VERSION.
+    internal const string AppVersion="0.24.1";
     Color ink {get{return UiTheme.Text;}} Color muted {get{return UiTheme.Muted;}} Color teal {get{return UiTheme.Accent;}}
     readonly ToolTip appearanceTip = new ToolTip();
     readonly TextBox url = new TextBox(), folder = new TextBox();
@@ -115,14 +117,14 @@ sealed class MainWindow : Form {
     static readonly string[] ClientIds = {"default","android_vr","web_embedded","mweb","web","tv","ios","android"};
     static readonly string[] ClientLabels = {"Automatic (yt-dlp default)","Android VR","Embedded web","Mobile web","Web","TV","iOS","Android"};
     public MainWindow() {
-        Text = "Linkdrop 0.24.0"; Font = new Font("Segoe UI", 10f); ForeColor=ink;
+        Text = "Linkdrop "+AppVersion; Font = new Font("Segoe UI", 10f); ForeColor=ink;
         BackColor=UiTheme.Background; ClientSize=new Size(840, 590); MinimumSize=new Size(740, 520);
         AutoScaleMode=AutoScaleMode.Font; StartPosition=FormStartPosition.CenterScreen;
         var root=new TableLayoutPanel { Dock=DockStyle.None, Anchor=AnchorStyles.Top|AnchorStyles.Left, Padding=new Padding(26,22,26,18), ColumnCount=1, RowCount=14,AutoScroll=false,GrowStyle=TableLayoutPanelGrowStyle.FixedSize };
         root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         mainHost=new Panel{Dock=DockStyle.Fill,Margin=Padding.Empty}; Controls.Add(mainHost);mainHost.Controls.Add(root);mainLayout=root;
         mainHost.Resize+=(a,b)=>CenterMainContent();LoadSignIn();
-        int[] heights={50,34,24,38,28,24,38,24,38,32,0,28,42,0};
+        int[] heights={50,34,24,38,28,24,38,24,38,32,0,28,0,42};
         for(int i=0;i<heights.Length;i++) root.RowStyles.Add(i==10?new RowStyle(SizeType.Percent,100):new RowStyle(SizeType.Absolute,heights[i]));
         var ownedIcon=System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);Icon=ownedIcon;Disposed+=(a,b)=>{if(ownedIcon!=null)ownedIcon.Dispose();};
         var brand=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=3,RowCount=1,Margin=new Padding(0)};
@@ -152,7 +154,7 @@ sealed class MainWindow : Form {
         folder.Text=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Downloads"); folder.Dock=DockStyle.Fill; folder.Margin=new Padding(0,6,8,4);folder.AccessibleName="Download folder";
         StyleButton(browse,"Browse…",false); browse.Click+=(s,e)=>{using(var dlg=new FolderBrowserDialog()){dlg.Description="Select the download folder"; if(Directory.Exists(folder.Text))dlg.SelectedPath=folder.Text; if(dlg.ShowDialog(this)==DialogResult.OK)folder.Text=dlg.SelectedPath;}};
         browse.Margin=new Padding(6,4,0,4);root.Controls.Add(Line(new RoundedField(folder),browse,100),0,8); root.RowStyles[8].Height=38;
-        // Keep progress and the compact task actions on one line.
+        // Keep progress and the compact task actions on one line, after the status and its explanation.
         var actions=new TableLayoutPanel {Dock=DockStyle.Fill, ColumnCount=3,RowCount=1,Margin=Padding.Empty};
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
         actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,106));actions.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,148));actions.RowStyles.Add(new RowStyle(SizeType.Percent,100));
@@ -160,10 +162,10 @@ sealed class MainWindow : Form {
         StyleButton(start,"Download",true);start.Font=new Font(Font,FontStyle.Bold);start.TabIndex=1;
         start.Click+=(s,e)=>StartOperation(false);cancel.Click+=(s,e)=>CancelDownload();
         progress.Dock=DockStyle.Fill;progress.Margin=new Padding(0,2,18,2);actions.Controls.Add(progress,0,0);
-        actions.Controls.Add(cancel,1,0);actions.Controls.Add(start,2,0);root.Controls.Add(actions,0,12);
+        actions.Controls.Add(cancel,1,0);actions.Controls.Add(start,2,0);root.Controls.Add(actions,0,13);
         state.Text="Ready to download"; state.Dock=DockStyle.Fill; state.Font=new Font(Font,FontStyle.Bold); state.AutoEllipsis=true; state.TextAlign=ContentAlignment.MiddleLeft; state.TextChanged+=(s,e)=>UpdateStateColor();root.Controls.Add(state,0,11);
-        // No idle instructions in the footer; the links label already explains input.
-        UiTheme.Role(detail,"muted");detail.Dock=DockStyle.Fill;detail.Margin=Padding.Empty;detail.TextAlign=ContentAlignment.MiddleLeft;detail.AutoEllipsis=true;root.Controls.Add(detail,0,13);
+        // The explanation sits directly under the status line; its row collapses when empty.
+        UiTheme.Role(detail,"muted");detail.Dock=DockStyle.Fill;detail.Margin=Padding.Empty;detail.TextAlign=ContentAlignment.MiddleLeft;detail.AutoEllipsis=true;root.Controls.Add(detail,0,12);
         detail.TextChanged+=(a,b)=>RefreshDetailLayout();
         detailsToggle.Dock=DockStyle.Fill;detailsToggle.Margin=Padding.Empty;detailsToggle.Click+=(s,e)=>SetDetails(!detailsVisible);root.Controls.Add(detailsToggle,0,9);
         log.Multiline=true; log.ReadOnly=true; log.ScrollBars=ScrollBars.None; log.WordWrap=true; log.Dock=DockStyle.Fill; log.BackColor=UiTheme.Surface; log.Font=new Font("Consolas",9f); log.Margin=new Padding(0,0,0,5); detailsHost=new Panel{Dock=DockStyle.Fill,Margin=Padding.Empty,Padding=new Padding(0,0,0,10),MinimumSize=Size.Empty};
@@ -213,14 +215,16 @@ sealed class MainWindow : Form {
         mainLayout.AutoScrollMinSize=mainLayout.AutoScroll?new Size(0,targetHeight):Size.Empty;
         MinimumSize=new Size(MinimumSize.Width,Math.Min(fixedHeight+chrome,Math.Max(1,work-12)));
     }
+    const int DetailRow=12;
     void RefreshDetailLayout(){
-        if(mainLayout==null||mainLayout.RowStyles.Count<=13)return;
+        if(mainLayout==null||mainLayout.RowStyles.Count<=DetailRow)return;
         float height=String.IsNullOrWhiteSpace(detail.Text)?0:mainLayout.RowStyles[1].Height;
-        if(mainLayout.RowStyles[13].Height==height)return;
-        mainLayout.RowStyles[13].Height=height;
-        if(Visible&&IsHandleCreated)ConfigureMainMinimum();
-        CenterMainContent();
-        mainLayout.PerformLayout();
+        if(mainLayout.RowStyles[DetailRow].Height==height)return;
+        mainLayout.RowStyles[DetailRow].Height=height;
+        // Resize with the row in both directions, so a cleared explanation
+        // never leaves an empty band under the actions.
+        if(Visible&&IsHandleCreated)SetDetails(detailsVisible);
+        else{CenterMainContent();mainLayout.PerformLayout();}
     }
     void SetDetails(bool show){
         bool changed=detailsVisible!=show;detailsVisible=show;
@@ -232,7 +236,7 @@ sealed class MainWindow : Form {
         if(WindowState==FormWindowState.Normal){
             int desired=Math.Min(targetHeight,maxHeight);
             if(show){if(ClientSize.Height<desired)ClientSize=new Size(ClientSize.Width,desired);}
-            else if(changed||!show)ClientSize=new Size(ClientSize.Width,desired);
+            else ClientSize=new Size(ClientSize.Width,desired);
         }
         CenterMainContent();
         mainLayout.PerformLayout();
@@ -296,25 +300,43 @@ sealed class MainWindow : Form {
             var gt=new TableLayoutPanel{Dock=DockStyle.Top,AutoSize=true,AutoSizeMode=AutoSizeMode.GrowAndShrink,ColumnCount=3,RowCount=3,Margin=Padding.Empty,GrowStyle=TableLayoutPanelGrowStyle.FixedSize};
             gt.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,60));gt.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute,24));gt.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,40));
             for(int i=0;i<3;i++)gt.RowStyles.Add(new RowStyle(SizeType.Absolute,80));general.Controls.Add(gt);
+            var settingColumns=new TableLayoutPanel[3];var settingDescriptions=new Label[3];
             Action<int,string,Label,Control> addSetting=delegate(int row,string heading,Label description,Control control){
                 var textColumn=new TableLayoutPanel{Dock=DockStyle.Fill,ColumnCount=1,RowCount=2,Margin=new Padding(0,8,0,8),TabStop=false};
                 textColumn.ColumnStyles.Add(new ColumnStyle(SizeType.Percent,100));
                 textColumn.RowStyles.Add(new RowStyle(SizeType.Absolute,24));textColumn.RowStyles.Add(new RowStyle(SizeType.Percent,100));
                 textColumn.Controls.Add(LabelOf(heading,10,true),0,0);
                 description.AutoEllipsis=false;description.TextAlign=ContentAlignment.TopLeft;UiTheme.Role(description,"muted");textColumn.Controls.Add(description,0,1);
-                gt.Controls.Add(textColumn,0,row);
+                gt.Controls.Add(textColumn,0,row);settingColumns[row]=textColumn;settingDescriptions[row]=description;
+                // Fixed-height control, vertically centred however tall the row grows.
+                control.Dock=DockStyle.None;control.Anchor=AnchorStyles.Left|AnchorStyles.Right;control.Margin=Padding.Empty;
                 control.TabIndex=row;
                 gt.Controls.Add(control,2,row);
             };
             var theme=new RoundedCombo{AccessibleName="Appearance"};SetupCombo(theme,new[]{"System","Light","Dark"});theme.SelectedIndex=(int)UiTheme.Mode;
-            theme.Dock=DockStyle.None;theme.Anchor=AnchorStyles.Left|AnchorStyles.Right;theme.Margin=Padding.Empty;
             addSetting(0,"Appearance",LabelOf("Choose the colour theme.",10,false),theme);
             var depStatus=LabelOf(dependencyStatus,10,false);
-            var manage=new RoundedButton();StyleButton(manage,"Manage dependencies…",false);manage.Margin=new Padding(0,22,0,22);
+            var manage=new RoundedButton();StyleButton(manage,"Manage dependencies…",false);manage.Height=36;
             addSetting(1,"Dependencies",depStatus,manage);
-            var release=LabelOf("0.24.0 — Windows preview",10,false);
-            var releases=new RoundedButton();StyleButton(releases,"View GitHub releases…",false);releases.Margin=new Padding(0,22,0,22);
+            var release=LabelOf(AppVersion+" — Windows preview",10,false);
+            var releases=new RoundedButton();StyleButton(releases,"View GitHub releases…",false);releases.Height=36;
             addSetting(2,"Linkdrop updates",release,releases);
+            // Rows start at their autoscaled 80px and grow when a description wraps
+            // past it (long dependency status, large text), so nothing is clipped.
+            float[] settingBase=null;
+            Action fitSettings=delegate{
+                if(settingBase==null)return;
+                bool resized=false;
+                for(int r=0;r<3;r++){
+                    Label desc=settingDescriptions[r];if(desc.Width<=0)continue;
+                    int textHeight=TextRenderer.MeasureText(desc.Text,desc.Font,new Size(desc.Width,int.MaxValue),TextFormatFlags.WordBreak|TextFormatFlags.TextBoxControl).Height;
+                    float needed=Math.Max(settingBase[r],settingColumns[r].Margin.Vertical+settingColumns[r].RowStyles[0].Height+textHeight+4);
+                    if(gt.RowStyles[r].Height!=needed){gt.RowStyles[r].Height=needed;resized=true;}
+                }
+                if(resized)gt.PerformLayout();
+            };
+            d.Shown+=(a,b)=>{settingBase=new float[3];for(int r=0;r<3;r++)settingBase[r]=gt.RowStyles[r].Height;fitSettings();};
+            foreach(Label desc in settingDescriptions){desc.SizeChanged+=(a,b)=>fitSettings();desc.TextChanged+=(a,b)=>fitSettings();}
             releases.Click+=(a,b)=>{try{using(var launched=Process.Start(new ProcessStartInfo("https://github.com/divemost/divemost-linkdrop/releases"){UseShellExecute=true})){} }catch{MessageBox.Show(d,"Could not open GitHub releases.");}};
             // Live status while the background check completes; dialog timer is owned by this form.
             var depTimer=new Timer{Interval=500};depTimer.Tick+=(a,b)=>{depStatus.Text=dependencyStatus;manage.Enabled=!dependencyScanRunning&&running==null&&batch==null;};depTimer.Start();d.Disposed+=(a,b)=>depTimer.Dispose();manage.Enabled=!dependencyScanRunning;

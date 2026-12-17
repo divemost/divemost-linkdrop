@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.24.1 — Windows prerelease
+
+- Status explanation sits directly under the status line again; Cancel / Download stay the last row.
+- The window shrinks back when the explanation clears instead of leaving an empty band.
+- General settings rows grow to fit long descriptions instead of clipping them.
+- Releases publish only on an explicit opt-in (tag, manual run or publish commit) and never silently skip a different commit.
+
 ## 0.24.0 — Windows prerelease
 
 - Compact progress bar and right-aligned Cancel / Download controls on one row.

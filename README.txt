@@ -1,8 +1,8 @@
-LINKDROP 0.24.0 | Windows desktop downloader
+LINKDROP 0.24.1 | Windows desktop downloader
 ========================================
 
 BUILD AND RUN
-1. Extract the entire ZIP into a folder you own (e.g. Documents\Linkdrop-0.24.0).
+1. Extract the entire ZIP into a folder you own (e.g. Documents\Linkdrop-0.24.1).
 2. For a compiled release, double-click Linkdrop.exe. If building from source,
    double-click Build Linkdrop.cmd; it uses the Windows .NET Framework 4.x
    C# compiler. No Python or separate SDK needed.
@@ -370,7 +370,7 @@ VERSION 1.23 - Main-window action hierarchy
 - All media arguments, batch handling, dependency management and icon assets
   are unchanged. Recheck the UI at normal and high-DPI scaling on Windows.
 
-VERSION 0.24.0 — public Windows preview
+VERSION 0.23.0 — public Windows preview
 - One settings gear; System, Light and Dark in Settings > General.
 - Dependency manager in Settings, with confirmed-update notifications.
 - Manual GitHub release link; signed automatic updates are not implemented.
@@ -378,3 +378,21 @@ VERSION 0.24.0 — public Windows preview
 - A single instance is allowed per Windows user and interactive session. A second
   launch requests activation of the first window (or flashes its taskbar entry).
 - Reset first-run setup by deleting %LOCALAPPDATA%\Linkdrop\setup-v1.complete.
+
+VERSION 0.24.0 — Windows prerelease, compact layout
+- The progress bar shares one row with Cancel and Download, which sit on the
+  right. The status explanation row collapses when there is nothing to explain.
+- The idle "paste links" hint is gone; the Video links label already says it.
+- Settings > General lists each setting with its description on the left and
+  its control on the right.
+
+VERSION 0.24.1 — Windows prerelease, layout fixes
+- The status explanation is back directly under the status line, above the
+  progress and Cancel / Download row, which is again the last row.
+- The window shrinks again when the explanation clears, so no empty band is
+  left under the actions.
+- Settings > General rows grow to fit long descriptions (for example a long
+  dependency status or large text) instead of cutting them off.
+- Release publishing again requires an explicit opt-in; an existing release
+  is never silently left in place for a different commit.
+- Recheck the UI at normal and high-DPI scaling on Windows.
