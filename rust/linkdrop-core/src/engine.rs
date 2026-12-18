@@ -265,10 +265,12 @@ pub fn arguments(r: &Request, link: &str, auth: Option<&Auth>, client: &str) -> 
             ]);
         }
         a.extend([
-            "-P".into(), r.target.to_string_lossy().into_owned(),
-            "-o".into(), r.media.output_template(link),
+            "-P".into(),
+            r.target.to_string_lossy().into_owned(),
+            "-o".into(),
+            r.media.output_template(link),
             "--progress-template".into(),
-            "download:LINKDROP:%(progress._percent_str)s | %(progress._speed_str)s | ETA %(progress._eta_str)s".into(),
+            crate::progress::TEMPLATE.into(),
         ]);
     }
     if let Some(runtime) = &r.tools.runtime {
@@ -329,7 +331,7 @@ pub struct Outcome {
 impl Outcome {
     pub fn observe(&mut self, line: &str) {
         self.media_started |= [
-            "LINKDROP:",
+            crate::progress::PREFIX,
             "[download]",
             "[Merger]",
             "[ExtractAudio]",
@@ -929,6 +931,8 @@ pub fn run_batch(mut r: Request, tx: Sender, cancel: Arc<AtomicBool>) {
                     "yt-dlp missing or unusable before launch. Recheck Manage dependencies."
                 })?;
                 let mut final_report = crate::output::FinalReport::default();
+                let mut meter = crate::progress::Meter::default();
+                let started = std::time::Instant::now();
                 let result = run_inner(
                     &r.tools.ytdlp,
                     &args,
@@ -945,21 +949,13 @@ pub fn run_batch(mut r: Request, tx: Sender, cancel: Arc<AtomicBool>) {
                         if final_report.observe(line) {
                             return;
                         }
-                        if let Some(p) = line.strip_prefix("LINKDROP:") {
-                            if let Some(number) = p
-                                .trim()
-                                .split('%')
-                                .next()
-                                .and_then(|v| v.trim().parse::<f32>().ok())
-                                .filter(|v| v.is_finite())
+                        if let Some(p) = line.strip_prefix(crate::progress::PREFIX) {
+                            // The text is built from parsed numbers only, so it is
+                            // safe to show with or without a saved sign-in.
+                            if let Some((percent, detail)) = crate::progress::parse(p)
+                                .and_then(|sample| meter.observe(started.elapsed(), &sample))
                             {
-                                let detail = if active_auth {
-                                    format!("{number:.1}%")
-                                } else {
-                                    redact_log(p.trim())
-                                };
-                                let _ =
-                                    tx.try_send(Event::Progress(number.clamp(0.0, 100.0), detail));
+                                let _ = tx.try_send(Event::Progress(percent, detail));
                             }
                         } else if !active_auth {
                             let target = r.target.to_string_lossy();

@@ -363,3 +363,5 @@ pub mod trust;
 mod private_dir;
 
 mod output;
+
+mod progress;

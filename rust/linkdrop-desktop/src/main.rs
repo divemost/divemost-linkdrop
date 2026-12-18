@@ -27,6 +27,12 @@ use std::{
 };
 
 const SETTINGS_SIZE: Size = Size::new(860., 832.);
+// The window opens at its minimum: the smallest height that shows the main page,
+// including the result line under the actions, without a scrollbar. Windows draws
+// its 44 px title bar inside the window; macOS and Linux show a larger logo row
+// and more padding below the system title bar instead.
+const MAIN_SIZE: Size = Size::new(840., if cfg!(windows) { 500. } else { 530. });
+const MAIN_MIN_SIZE: Size = Size::new(700., MAIN_SIZE.height);
 const LOGO: &[u8] = include_bytes!("../../../Linkdrop.png");
 fn window_icon() -> window::Icon {
     let rgba = ::image::load_from_memory(LOGO)
@@ -231,7 +237,7 @@ impl App {
                 chevron(true, false),
                 chevron(true, true),
             ],
-            window_size: Size::new(840., 540.),
+            window_size: MAIN_SIZE,
             #[cfg(windows)]
             frame: windows_frame::Frame::default(),
             update_queue: VecDeque::new(),
@@ -1213,10 +1219,10 @@ fn main() -> iced::Result {
         move || {
             let mut app = App::new(lock.clone(), settings.clone());
             let (main_id, open) = window::open(window::Settings {
-                size: Size::new(840., 540.),
+                size: MAIN_SIZE,
                 // Attach the native frame and icons before Explorer sees the window.
                 visible: !cfg!(windows),
-                min_size: Some(Size::new(700., 480.)),
+                min_size: Some(MAIN_MIN_SIZE),
                 icon: Some(window_icon()),
                 decorations: !cfg!(windows),
                 #[cfg(windows)]

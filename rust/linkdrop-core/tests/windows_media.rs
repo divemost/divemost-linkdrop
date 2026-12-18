@@ -104,7 +104,8 @@ fn real_media_pipeline() {
                 Event::Log(line) => println!("{line}"),
                 Event::Progress(percent, detail) => {
                     assert!((0.0..=100.0).contains(&percent));
-                    progress |= detail.contains(" | ") && detail.contains(" | ETA ");
+                    // e.g. "12.3 MB of 45.6 MB · 2.1 MB/s · about 30 s left"
+                    progress |= detail.contains(" of ") && detail.contains('B');
                 }
                 Event::Finished(message, ok) => {
                     assert!(ok, "Download failed: {message}");
@@ -121,10 +122,7 @@ fn real_media_pipeline() {
         }
         worker.join().unwrap();
         assert!(finished);
-        assert!(
-            existing || progress,
-            "Missing download progress, speed or ETA"
-        );
+        assert!(existing || progress, "Missing download progress");
     }
     let names = std::fs::read_dir(&target)
         .unwrap()
