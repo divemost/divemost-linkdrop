@@ -15,7 +15,7 @@ with zipfile.ZipFile('Linkdrop-0.25.0-beta.2-macOS-Universal.zip') as z:
     info=plistlib.loads(z.read(base+'Info.plist'))
     assert info['LSMinimumSystemVersion']=='13.0'
     assert info['CFBundleIdentifier']=='net.divemost.linkdrop'
-    assert info['CFBundleVersion']=='3'
+    assert info['CFBundleVersion']=='4'
     assert info['LinkdropVersion']=='0.25.0-beta.2'
     assert info['CFBundleShortVersionString']=='0.25.0'
     assert z.read(base+'Resources/Linkdrop.icns').startswith(b'icns')

@@ -17,7 +17,7 @@ try {
     $null = New-Item -ItemType Directory -Force $env:TEMP
     foreach ($file in (Get-Item ./*.exe)) {
         $info = $file.VersionInfo
-        if ($info.ProductVersion -ne '0.25.0-beta.2' -or $info.FileVersion -ne '0.25.0-beta.2' -or $info.FilePrivatePart -ne 3) {
+        if ($info.ProductVersion -ne '0.25.0-beta.2' -or $info.FileVersion -ne '0.25.0-beta.2' -or $info.FilePrivatePart -ne 4) {
             throw "Incorrect file version for $($file.Name) $($info.ProductVersion) $($info.FileVersion) $($info.FilePrivatePart)"
         }
     }
@@ -27,6 +27,7 @@ try {
     $warm = Start-Process -FilePath ./Linkdrop.exe -ArgumentList '--warm-up' -PassThru
     if (!$warm.WaitForExit(30000)) { $warm.Kill(); throw 'Warm-up did not exit within 30 s' }
     if ($warm.ExitCode -ne 0) { throw "Warm-up exited with $($warm.ExitCode)" }
+    "Warm-up finished after $([int]($warm.ExitTime - $warm.StartTime).TotalMilliseconds) ms" | Add-Content $log
     if (Get-Process -Name Linkdrop -ErrorAction SilentlyContinue) { throw 'Warm-up left Linkdrop running' }
     if (!$hadAppData -and (Test-Path $appData)) { throw 'Warm-up created the settings folder' }
     'Testing portable' | Add-Content $log
@@ -36,10 +37,10 @@ try {
     if ($installer.ExitCode -ne 0) { throw "Setup failed $($installer.ExitCode)" }
     $exe = "$env:LOCALAPPDATA\Programs\Linkdrop Rust\Linkdrop.exe"
     if ((Get-FileHash $exe).Hash -ne (Get-FileHash Linkdrop.exe).Hash) { throw 'Unexpected installed file' }
-    $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Linkdrop Rust.lnk'
+    $shortcut = Join-Path ([Environment]::GetFolderPath('Programs')) 'Linkdrop.lnk'
     if (!(Test-Path $shortcut)) { throw "No Start menu shortcut at $shortcut" }
     if ((New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath -ne $exe) { throw 'Wrong shortcut target' }
-    if (Test-Path (Join-Path ([Environment]::GetFolderPath('DesktopDirectory', 'DoNotVerify')) 'Linkdrop Rust.lnk')) { throw 'Unrequested desktop link' }
+    if (Test-Path (Join-Path ([Environment]::GetFolderPath('DesktopDirectory', 'DoNotVerify')) 'Linkdrop.lnk')) { throw 'Unrequested desktop link' }
     'Testing installed Linkdrop' | Add-Content $log
     ./Start-WindowsPreview.ps1 -Path $exe 6>> $log
     $uninstall = Start-Process -FilePath "$env:LOCALAPPDATA\Programs\Linkdrop Rust\Uninstall Linkdrop.exe" -ArgumentList '/S' -Wait -PassThru

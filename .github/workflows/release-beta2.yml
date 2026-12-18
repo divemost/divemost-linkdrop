@@ -8,7 +8,7 @@ on:
 permissions:
   contents: read
 env:
-  SOURCE: 63702be16ed113df81c6e7e0a09596cc481fb3d6
+  SOURCE: a50453d51d0018b3d95c80b582a0119fc42ede1d
   CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
   CARGO_PROFILE_RELEASE_STRIP: debuginfo
   MACOSX_DEPLOYMENT_TARGET: '13.0'
@@ -467,12 +467,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          if gh release view v0.25.0-beta.2 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::error::A v0.25.0-beta.2 release already exists; refusing to change it."
-            exit 1
+          if draft=$(gh release view v0.25.0-beta.2 --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null); then
+            # Only an unpublished draft may be refreshed; a published release is never changed.
+            if [ "$draft" != true ]; then
+              echo "::error::v0.25.0-beta.2 is already published; refusing to change it."
+              exit 1
+            fi
+            gh release edit v0.25.0-beta.2 --repo "$GITHUB_REPOSITORY" --target "$SOURCE"
+            gh release upload v0.25.0-beta.2 --repo "$GITHUB_REPOSITORY" --clobber assets/*
+          else
+            gh release create v0.25.0-beta.2 --repo "$GITHUB_REPOSITORY" --draft --prerelease --target "$SOURCE" \
+              --title 'Linkdrop 0.25.0 Beta 2 — Windows, macOS and Linux' \
+              --notes 'Draft for testing. Release notes will be added before publishing.' \
+              assets/*
           fi
-          gh release create v0.25.0-beta.2 --repo "$GITHUB_REPOSITORY" --draft --prerelease --target "$SOURCE" \
-            --title 'Linkdrop 0.25.0 Beta 2 — Windows, macOS and Linux' \
-            --notes 'Draft for testing. Release notes will be added before publishing.' \
-            assets/*
-          gh release view v0.25.0-beta.2 --repo "$GITHUB_REPOSITORY" --json isDraft,assets --jq '"draft=\(.isDraft) files=\(.assets|length)"'
+          (cd assets && ls -1) | sort > expected.txt
+          gh release view v0.25.0-beta.2 --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort > actual.txt
+          diff expected.txt actual.txt
+          gh release view v0.25.0-beta.2 --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish,assets --jq '"draft=\(.isDraft) target=\(.targetCommitish) files=\(.assets|length)"'
+          test "$(gh release view v0.25.0-beta.2 --repo "$GITHUB_REPOSITORY" --json isDraft,targetCommitish --jq '"\(.isDraft) \(.targetCommitish)"')" = "true $SOURCE"
