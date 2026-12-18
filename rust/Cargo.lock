@@ -1452,7 +1452,7 @@ checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
 
 [[package]]
 name = "linkdrop-core"
-version = "0.25.0-beta.1"
+version = "0.25.0-beta.2"
 dependencies = [
  "directories",
  "libc",
@@ -1470,7 +1470,7 @@ dependencies = [
 
 [[package]]
 name = "linkdrop-desktop"
-version = "0.25.0-beta.1"
+version = "0.25.0-beta.2"
 dependencies = [
  "directories",
  "fs2",
