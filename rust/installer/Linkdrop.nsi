@@ -19,9 +19,13 @@ RequestExecutionLevel user
   !define OUTFILE "Linkdrop-${VERSION}-Windows-Setup.exe"
 !endif
 
-!define APP_NAME "Linkdrop Rust"
+!define APP_NAME "Linkdrop"
+; Beta 1 was called "Linkdrop Rust"; its shortcut name is cleaned up on upgrade.
+!define LEGACY_SHORTCUT "Linkdrop Rust"
 !define PUBLISHER "Divemost"
 !define APP_URL "https://github.com/divemost/divemost-linkdrop"
+; Key and install folder keep the beta 1 name so an existing install upgrades in
+; place instead of leaving a second Apps & features entry.
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Linkdrop Rust"
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
@@ -102,6 +106,13 @@ FunctionEnd
     ${IfNot} ${Errors}
     ${AndIf} $0 == "$1:$2"
       Delete "${folder}\${APP_NAME}.lnk"
+    ${EndIf}
+    ; Beta 1 shortcut: same rule, only deleted if its timestamp is the recorded one.
+    ClearErrors
+    GetFileTime "${folder}\${LEGACY_SHORTCUT}.lnk" $1 $2
+    ${IfNot} ${Errors}
+    ${AndIf} $0 == "$1:$2"
+      Delete "${folder}\${LEGACY_SHORTCUT}.lnk"
     ${EndIf}
     DeleteRegValue HKCU "${UNINSTALL_KEY}" "${key}"
   ${EndIf}

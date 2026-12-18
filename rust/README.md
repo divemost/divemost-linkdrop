@@ -1,4 +1,4 @@
-# Linkdrop Rust — 0.25.0-beta.2
+# Linkdrop — 0.25.0-beta.2
 
 Beta 1 uses Rust and Iced. Windows and Linux have separate 64-bit x64 and ARM64
 downloads. One Universal app supports Intel and Apple Silicon Macs on macOS 13+.
