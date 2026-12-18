@@ -3,8 +3,8 @@
 //!
 //! yt-dlp reports progress many times a second, and its ETA follows the
 //! instantaneous speed, so it jumps around. Here the speed is averaged over the
-//! last few seconds, the ETA is rounded, and the text changes at most once a
-//! second. Only parsed numbers reach the text, never raw output.
+//! last few seconds, the ETA is rounded to whole seconds, and the text changes
+//! at most every two seconds. Only parsed numbers reach the text, never raw output.
 use std::time::Duration;
 
 /// Machine-readable fields: percent, downloaded bytes, total bytes (exact or
@@ -14,9 +14,9 @@ pub(crate) const PREFIX: &str = "LINKDROP:";
 
 /// How often the progress bar may move, and how often the text may change.
 const BAR_INTERVAL: Duration = Duration::from_millis(250);
-const TEXT_INTERVAL: Duration = Duration::from_secs(1);
+const TEXT_INTERVAL: Duration = Duration::from_secs(2);
 /// Seconds over which the speed is averaged.
-const SMOOTHING: f64 = 5.0;
+const SMOOTHING: f64 = 3.0;
 /// Speed samples shorter than this are merged with the next one.
 const MIN_SAMPLE: f64 = 0.5;
 /// No ETA until the speed has been measured for this long.
@@ -82,13 +82,14 @@ fn size(bytes: u64) -> String {
 }
 
 /// Coarse on purpose: a precise-looking number that keeps changing reads as
-/// wrong. Seconds round up to 5, minutes to the nearest minute.
+/// wrong. Under 5 s is "a few seconds", under a minute rounds to the nearest
+/// second, then whole minutes.
 fn time_left(seconds: f64) -> String {
-    if seconds < 10.0 {
+    if seconds < 5.0 {
         return "a few seconds left".into();
     }
     if seconds < 60.0 {
-        let s = ((seconds / 5.0).ceil() * 5.0) as u64;
+        let s = seconds.round() as u64;
         return if s >= 60 {
             "about 1 min left".into()
         } else {
@@ -235,7 +236,7 @@ mod tests {
     }
 
     #[test]
-    fn text_changes_at_most_once_a_second() {
+    fn text_changes_at_most_every_two_seconds() {
         let mut m = Meter::default();
         let mut texts = Vec::new();
         let mut updates = 0;
@@ -256,9 +257,9 @@ mod tests {
                 }
             }
         }
-        // 5 seconds: the bar may move 4 times a second, the text once.
+        // 5 seconds: the bar may move 4 times a second, the text every 2 s.
         assert!(updates <= 21, "{updates} updates");
-        assert!(texts.len() <= 6, "{texts:?}");
+        assert!(texts.len() <= 4, "{texts:?}");
     }
 
     #[test]
@@ -304,11 +305,39 @@ mod tests {
         };
         let (_, first) = m.observe(at(0), &s(0)).unwrap();
         assert_eq!(first, "0 B of 50.0 MB");
+        // The text only refreshes every 2 s, so 1 s still shows the first line.
         let (_, early) = m.observe(at(1000), &s(1)).unwrap();
-        assert!(early.ends_with("/s") && !early.contains("left"), "{early}");
-        m.observe(at(2000), &s(2));
-        let (_, later) = m.observe(at(3000), &s(3)).unwrap();
-        assert!(later.ends_with("about 50 s left"), "{later}");
+        assert!(!early.contains("left"), "{early}");
+        // 2 s of speed measured: the ETA appears (48 MB at 1 MB/s).
+        let (_, later) = m.observe(at(2000), &s(2)).unwrap();
+        assert!(later.ends_with("about 48 s left"), "{later}");
+    }
+
+    #[test]
+    fn steady_download_counts_down_by_about_two_seconds_per_update() {
+        let mut m = Meter::default();
+        let total = 100 * MB;
+        let mut etas = Vec::new();
+        // A steady 1 MB/s, one line every 100 ms.
+        for i in 0..800u64 {
+            let done = i * MB / 10;
+            let s = line("NA", &done.to_string(), &total.to_string(), "137", "avc1");
+            if let Some((_, text)) = m.observe(at(i * 100), &s) {
+                let eta = text
+                    .split(" · ")
+                    .find_map(|p| p.strip_prefix("about ")?.strip_suffix(" s left"))
+                    .and_then(|n| n.parse::<i64>().ok());
+                if let Some(n) = eta {
+                    if etas.last() != Some(&n) {
+                        etas.push(n);
+                    }
+                }
+            }
+        }
+        assert!(etas.len() >= 5, "{etas:?}");
+        for pair in etas.windows(2) {
+            assert_eq!(pair[0] - pair[1], 2, "{etas:?}");
+        }
     }
 
     #[test]
@@ -358,8 +387,13 @@ mod tests {
     #[test]
     fn rounds_time_left() {
         assert_eq!(time_left(4.0), "a few seconds left");
-        assert_eq!(time_left(21.0), "about 25 s left");
-        assert_eq!(time_left(58.0), "about 1 min left");
+        assert_eq!(time_left(4.9), "a few seconds left");
+        assert_eq!(time_left(5.0), "about 5 s left");
+        assert_eq!(time_left(21.0), "about 21 s left");
+        assert_eq!(time_left(21.6), "about 22 s left");
+        assert_eq!(time_left(58.0), "about 58 s left");
+        assert_eq!(time_left(59.6), "about 1 min left");
+        assert_eq!(time_left(60.0), "about 1 min left");
         assert_eq!(time_left(150.0), "about 3 min left");
         assert_eq!(time_left(3600.0), "about 1 h left");
         assert_eq!(time_left(5000.0), "about 1 h 23 min left");

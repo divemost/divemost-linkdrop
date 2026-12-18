@@ -1,4 +1,4 @@
-# Linkdrop Rust — 0.25.0-beta.2
+# Linkdrop — 0.25.0-beta.2
 
 Beta 1 uses Rust and Iced. Windows and Linux have separate 64-bit x64 and ARM64
 downloads. One Universal app supports Intel and Apple Silicon Macs on macOS 13+.
@@ -64,7 +64,8 @@ Rust settings and a single-instance lock. Close one before opening the other.
 WinForms remains separate. Run Linkdrop as a standard user.
 
 The installer runs `Linkdrop.exe --warm-up` once so Windows scans the new file
-during setup. It exits immediately with code 0 and opens no window.
+during setup and loads the installed fonts. It exits with code 0 and opens no
+window.
 
 To package on Linux, install the MinGW-w64 cross compiler, NSIS 3 and the
 Rust x86_64-pc-windows-gnu target. From the Rust workspace run
