@@ -522,8 +522,18 @@ impl App {
             )
             .padding(0)
             .style(button::text)
-            .on_press(Message::ShowSettings(Page::Dependencies)))
+            .on_press(Message::ShowSettings(Page::Dependencies))),
+            self.new_release
+                .as_ref()
+                .filter(|_| self.settings.check_updates && !self.busy())
+                .map(|release| button(
+                    text(format!("Linkdrop {} available", release.version)).size(14)
+                )
+                .style(button::text)
+                .padding(0)
+                .on_press(Message::OpenNewRelease))
         ]
+        .spacing(16)
         .align_y(iced::Alignment::Center);
         layout = layout.push(status).push(
             row![
@@ -698,7 +708,11 @@ impl App {
             iced::widget::rule::horizontal(1),
             setting_row(
                 "Linkdrop updates",
-                "Check GitHub for newer versions.",
+                if self.settings.check_updates && !self.release_status.is_empty() {
+                    &self.release_status
+                } else {
+                    "See what's new on GitHub."
+                },
                 settings_action(
                     "View GitHub releases…",
                     Some(Message::ReleasePage),
@@ -707,6 +721,15 @@ impl App {
                 ),
                 self.muted()
             ),
+            column![
+                checkbox(self.draft.check_updates)
+                    .label("Check for a new version when Linkdrop starts")
+                    .on_toggle(Message::CheckForUpdates),
+                text("Sends one anonymous request to GitHub. No links or settings are shared.")
+                    .size(13)
+                    .color(self.muted())
+            ]
+            .spacing(6),
             text("Licensed under GNU GPL version 3 or later.")
                 .size(13)
                 .color(self.muted())

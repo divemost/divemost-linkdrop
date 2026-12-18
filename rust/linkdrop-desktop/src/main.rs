@@ -9,6 +9,7 @@ mod views;
 mod windows_frame;
 use iced::widget::image;
 use iced::{clipboard, theme, window, Color, Size, Subscription, Task, Theme};
+use linkdrop_core::release_check::{self, Release};
 use linkdrop_core::{
     dependencies::{self, Install, ToolStatus},
     engine::{self, AudioCodec, Auth, Content, Event, Format, Media, Purpose, Request, VideoCodec},
@@ -121,6 +122,9 @@ enum Message {
     Diagnostic(Purpose),
     Check,
     ReleasePage,
+    CheckForUpdates(bool),
+    ReleaseChecked(Result<Option<Release>, String>),
+    OpenNewRelease,
     DependencyLink(&'static str),
     UpgradeDependency(usize),
     UpdateAll,
@@ -155,6 +159,8 @@ struct App {
     dependency_detail: String,
     dependency_progress: f32,
     close_after: Option<window::Id>,
+    new_release: Option<Release>,
+    release_status: String,
     system_dark: bool,
     logo: image::Handle,
     chevrons: [image::Handle; 4],
@@ -227,6 +233,8 @@ impl App {
             dependency_detail: String::new(),
             dependency_progress: 0.,
             close_after: None,
+            new_release: None,
+            release_status: String::new(),
             system_dark: false,
             #[cfg(target_os = "linux")]
             theme_query_pending: false,
@@ -286,6 +294,25 @@ impl App {
                 .push(iced::time::every(Duration::from_secs(5)).map(|_| Message::PollSystemTheme));
         }
         Subscription::batch(subscriptions)
+    }
+    /// Ask GitHub for a newer release on a worker thread, if the user allows it.
+    fn check_release(&mut self, at_startup: bool) -> Task<Message> {
+        if !self.settings.check_updates {
+            return Task::none();
+        }
+        self.release_status = "Checking for a newer version…".into();
+        let (tx, rx) = iced::futures::channel::oneshot::channel();
+        thread::spawn(move || {
+            if at_startup {
+                // Keep the network request out of the busy first seconds.
+                thread::sleep(Duration::from_secs(3));
+            }
+            let _ = tx.send(release_check::check(env!("CARGO_PKG_VERSION")));
+        });
+        Task::perform(
+            async move { rx.await.unwrap_or_else(|_| Err("Check stopped".into())) },
+            Message::ReleaseChecked,
+        )
     }
     fn initial_theme(&mut self) -> Task<Message> {
         #[cfg(not(target_os = "linux"))]
@@ -1062,8 +1089,14 @@ impl App {
             Message::VideoCodec(s) => self.draft.video_codec = s,
             Message::AudioCodec(s) => self.draft.audio_codec = s,
             Message::Save => {
+                let enabled = self.draft.check_updates && !self.settings.check_updates;
                 if !self.updating() && self.save_draft() {
-                    return self.close_settings();
+                    let close = self.close_settings();
+                    return if enabled {
+                        Task::batch([close, self.check_release(false)])
+                    } else {
+                        close
+                    };
                 }
             }
             Message::Back => {
@@ -1099,6 +1132,24 @@ impl App {
             Message::ReleasePage => {
                 if let Err(e) = open::that(RELEASES) {
                     self.settings_error = format!("Could not open GitHub: {e}");
+                }
+            }
+            Message::CheckForUpdates(v) => self.draft.check_updates = v,
+            Message::ReleaseChecked(result) => {
+                (self.new_release, self.release_status) = match result {
+                    Ok(Some(release)) => {
+                        let status = format!("Linkdrop {} is available.", release.version);
+                        (Some(release), status)
+                    }
+                    Ok(None) => (None, "You have the newest version.".into()),
+                    Err(e) => (None, format!("Could not check for a newer version: {e}.")),
+                };
+            }
+            Message::OpenNewRelease => {
+                if let Some(release) = &self.new_release {
+                    if let Err(e) = open::that(&release.url) {
+                        self.detail = format!("Could not open GitHub: {e}");
+                    }
                 }
             }
         }
@@ -1234,7 +1285,11 @@ fn main() -> iced::Result {
                 ..Default::default()
             });
             app.main_id = main_id;
-            let task = Task::batch([open.map(Message::WindowOpened), app.initial_theme()]);
+            let task = Task::batch([
+                open.map(Message::WindowOpened),
+                app.initial_theme(),
+                app.check_release(true),
+            ]);
             (app, task)
         },
         App::update,

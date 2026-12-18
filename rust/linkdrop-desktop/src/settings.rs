@@ -20,6 +20,8 @@ pub struct Settings {
     pub video_codec: String,
     pub audio_codec: String,
     pub setup_complete: bool,
+    /// Ask GitHub once per start whether a newer Linkdrop exists.
+    pub check_updates: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -44,6 +46,7 @@ impl Default for Settings {
             video_codec: "Automatic".into(),
             audio_codec: "Automatic".into(),
             setup_complete: false,
+            check_updates: true,
         }
     }
 }

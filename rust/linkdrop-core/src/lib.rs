@@ -365,3 +365,5 @@ mod private_dir;
 mod output;
 
 mod progress;
+
+pub mod release_check;
