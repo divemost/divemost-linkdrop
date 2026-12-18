@@ -129,6 +129,10 @@ Section "${APP_NAME}" SecApp
   File "${STAGE}/THIRD-PARTY-NOTICES.md"
   WriteUninstaller "$INSTDIR\Uninstall Linkdrop.exe"
 
+  ; Run once so Defender/SmartScreen scans the new exe now; $1 keeps a non-zero exit from failing the install.
+  ExecWait '"$INSTDIR\Linkdrop.exe" --warm-up' $1
+  ClearErrors
+
   ; Reconcile previous selections on reinstall, including newly unchecked ones.
   !insertmacro RemoveShortcut "$SMPROGRAMS" "StartMenuShortcut"
   !insertmacro RemoveShortcut "$DESKTOP" "DesktopShortcut"

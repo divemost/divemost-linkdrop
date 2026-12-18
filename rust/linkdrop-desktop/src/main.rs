@@ -18,6 +18,7 @@ use linkdrop_core::{
 use settings::Settings;
 use std::{
     collections::VecDeque,
+    ffi::OsString,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -1221,7 +1222,16 @@ fn startup_error(description: impl Into<String>) {
         .show();
 }
 
+/// True only when `--warm-up` is the first argument after the program name.
+fn is_warm_up(args: impl IntoIterator<Item = OsString>) -> bool {
+    args.into_iter().nth(1).is_some_and(|a| a == "--warm-up")
+}
+
 fn main() -> iced::Result {
+    // The installer runs this once so the new exe is scanned during install; it must stay inert (no dialog, lock, window, files or network).
+    if is_warm_up(std::env::args_os()) {
+        return Ok(());
+    }
     if !matches!(linkdrop_core::unprivileged_session(), Ok(true)) {
         startup_error("Run Linkdrop as a normal user, not as administrator or root. This protects your system when external dependencies are executed.");
         return Ok(());
@@ -1398,5 +1408,38 @@ mod startup_tests {
         let _ = app.tick();
         assert_eq!(app.status, "Invalid video links");
         assert!(!app.downloading());
+    }
+}
+
+#[cfg(test)]
+mod warm_up_tests {
+    use super::*;
+    fn v(a: &[&str]) -> Vec<OsString> {
+        a.iter().map(OsString::from).collect()
+    }
+    #[test]
+    fn warm_up_exact_match() {
+        assert!(is_warm_up(v(&["linkdrop", "--warm-up"])));
+    }
+    #[test]
+    fn warm_up_no_args() {
+        assert!(!is_warm_up(v(&["linkdrop"])));
+        assert!(!is_warm_up(v(&[])));
+    }
+    #[test]
+    fn warm_up_other_args() {
+        assert!(!is_warm_up(v(&["linkdrop", "--warm-up2"])));
+        assert!(!is_warm_up(v(&["linkdrop", "--other"])));
+    }
+    #[test]
+    fn warm_up_not_first() {
+        assert!(!is_warm_up(v(&["linkdrop", "x", "--warm-up"])));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn warm_up_non_utf8() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = OsString::from_vec(vec![0xff, 0xfe]);
+        assert!(!is_warm_up(vec![OsString::from("linkdrop"), bad]));
     }
 }
