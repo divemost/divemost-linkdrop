@@ -1,0 +1,154 @@
+name: Build, package and test Windows x64 Beta 1 with MSVC
+# Replaces the hand-built MinGW x64 files with a CI build of the exact Beta 1
+# source, built like Windows ARM64 (package-beta.yml): pinned Rust, --locked,
+# MSVC target. Nothing here publishes; replacing the release files is a
+# separate, approved step.
+on:
+  push:
+    branches: [release/rust-0.25.0-beta.1]
+    paths: [.github/workflows/windows-x64-msvc-beta.yml]
+permissions:
+  contents: read
+env:
+  SOURCE: a99423a6e17ce9ef908aaceecdb8a526c44b35a3
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_PROFILE_RELEASE_STRIP: debuginfo
+jobs:
+  windows-x64:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - name: Install native Rust toolchain
+        run: |
+          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') { throw 'Expected a native Windows x64 host' }
+          if ((git rev-parse HEAD) -ne $env:SOURCE) { throw 'Unexpected source commit' }
+          if (!(Get-Command rustup -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest https://win.rustup.rs/x86_64 -OutFile "$env:RUNNER_TEMP/rustup-init.exe"
+            & "$env:RUNNER_TEMP/rustup-init.exe" -y --profile minimal --default-toolchain none
+            $env:PATH = "$HOME/.cargo/bin;$env:PATH"
+            "$HOME/.cargo/bin" >> $env:GITHUB_PATH
+          }
+          rustup toolchain install 1.100.1-x86_64-pc-windows-msvc --profile minimal
+      - name: Build and verify x64 executable
+        run: |
+          cargo +1.100.1-x86_64-pc-windows-msvc build --release --locked --manifest-path rust/Cargo.toml -p linkdrop-desktop
+          if ($LASTEXITCODE) { Write-Host "::error::x64 compilation failed"; exit 1 }
+          $exe = "$PWD/rust/target/release/Linkdrop.exe"
+          if ((Get-Item $exe).VersionInfo.ProductVersion -ne '0.25.0-beta.1') { throw 'Incorrect embedded product version' }
+          $pe = [IO.File]::ReadAllBytes($exe)
+          if ([BitConverter]::ToUInt16($pe, [BitConverter]::ToInt32($pe,60)+4) -ne 0x8664) { throw 'Wrong Windows architecture' }
+          if (Select-String -Path $exe -Pattern 'Mingw-w64' -SimpleMatch -Quiet) { throw 'Expected an MSVC build, found MinGW runtime' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-x64-binary
+          path: rust/target/release/Linkdrop.exe
+          if-no-files-found: error
+  installer:
+    needs: windows-x64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-x64-binary
+          path: stage
+      - name: Package the native executable with the same per-user installer
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nsis
+          mkdir assets
+          cp rust/README.md stage/README.txt
+          cp LICENSE THIRD-PARTY-NOTICES.md stage/
+          base=Linkdrop-0.25.0-beta.1-Rust-Windows-x64
+          cp stage/Linkdrop.exe "assets/$base-Portable.exe"
+          makensis -V2 -WX -DVERSION=0.25.0-beta.1 "-DFILEVERSION=0.25.0.$(<rust/BUILD_NUMBER)" "-DSTAGE=$PWD/stage" "-DOUTFILE=$PWD/assets/$base-Setup.exe" rust/installer/Linkdrop.nsi
+          7z x -ochecked assets/*Setup.exe Linkdrop.exe
+          cmp stage/Linkdrop.exe checked/Linkdrop.exe
+          cd assets
+          sha256sum ./* | while read -r hash file; do echo "::notice::$hash  $file"; done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Windows-x64
+          path: assets/*
+          compression-level: 0
+          if-no-files-found: error
+  windows-launch:
+    needs: installer
+    runs-on: windows-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Windows-x64
+          path: arm
+      - name: Stage the CI-built files with the shared Windows test scripts
+        run: |
+          Copy-Item distribution/test/*.ps1 arm/
+          Get-ChildItem arm/*.exe | ForEach-Object { Write-Host "::notice::$((Get-FileHash $_).Hash.ToLowerInvariant())  $($_.Name)" }
+          Rename-Item (Get-Item arm/*Portable.exe).FullName Linkdrop.exe
+      - name: Test first-launch icons, Settings, maximize, shortcuts and uninstall as a standard user
+        shell: pwsh
+        run: |
+          Set-Location arm
+          # A first-login web experience can cover the entire disposable Windows 11
+          # test VM, even with Linkdrop on top. Minimize it for this test only.
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class DesktopTest {
+              [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hwnd,System.Text.StringBuilder cls,int size);
+              [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
+              [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int command);
+              [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(long p);
+          }
+          '@
+          $covered = @()
+          for ($layer = 0; $layer -lt 4; $layer++) {
+            $h = [DesktopTest]::WindowFromPoint(([long]112 -shl 32) -bor 771)
+            if (!$h -or $h -in $covered) { continue }
+            [uint32]$owner = 0
+            $null = [DesktopTest]::GetWindowThreadProcessId($h,[ref]$owner)
+            $app = Get-Process -Id $owner -ErrorAction SilentlyContinue
+            $class = [Text.StringBuilder]::new(128)
+            $null = [DesktopTest]::GetClassName($h,$class,128)
+            if ($app.ProcessName -eq 'WWAHost' -or ($app.ProcessName -eq 'explorer' -and $class.ToString() -eq 'UserOOBEWindowClass')) {
+              $covered += $h
+              $null = [DesktopTest]::ShowWindowAsync($h,6)
+              Write-Host "::notice::Minimized Windows welcome window $class for the UI test"
+              Start-Sleep -Milliseconds 800
+            }
+          }
+          $user = 'LinkdropTest'
+          $pw = ConvertTo-SecureString ((New-Guid).Guid+'aA7!') -AsPlainText -Force
+          $work = Join-Path $env:PUBLIC 'LinkdropTest'
+          New-Item -ItemType Directory $work | Out-Null
+          Copy-Item *.exe,*.ps1 -Destination $work
+          New-LocalUser -Name $user -Password $pw | Out-Null
+          try {
+            Add-LocalGroupMember -Group Users -Member $user
+            icacls $work /grant "$($user):(OI)(CI)M" /T
+            $cred = [pscredential]::new("$env:COMPUTERNAME\$user", $pw)
+            $proc = Start-Process -FilePath (Get-Command pwsh).Source -Credential $cred -LoadUserProfile -WorkingDirectory $work -ArgumentList "-NoProfile -File $work\Verify.ps1" -PassThru
+            if (!$proc.WaitForExit(160000)) { throw 'Timed out' }
+            $log = Get-Content "$work\result.txt"
+            foreach ($entry in $log) { if ($entry -match "^First responsive window after [0-9]+ ms$") { Write-Host "::notice::$entry" } }
+            $log
+            if ($proc.ExitCode -ne 0 -or $log[-1] -ne 'PASS') { throw "Runner $($proc.ExitCode) $log" }
+          } catch {
+            Write-Host "::error::$($_.Exception.Message)"
+            throw
+          } finally {
+            foreach ($h in $covered) { $null = [DesktopTest]::ShowWindowAsync($h,9) }
+            Remove-LocalUser -Name $user
+          }
