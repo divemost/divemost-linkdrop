@@ -1,0 +1,3 @@
+[workspace]
+members = ["linkdrop-core", "linkdrop-desktop"]
+resolver = "2"
