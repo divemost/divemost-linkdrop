@@ -1,0 +1,478 @@
+name: Release Linkdrop 0.25.0-beta.2
+# One run builds, tests and stages every Beta 2 package from SOURCE, then
+# creates a private draft release. Publishing the draft is a separate step.
+on:
+  push:
+    branches: [release/rust-0.25.0-beta.2]
+    paths: [.github/workflows/release-beta2.yml]
+permissions:
+  contents: read
+env:
+  SOURCE: 63702be16ed113df81c6e7e0a09596cc481fb3d6
+  CARGO_PROFILE_RELEASE_OPT_LEVEL: '1'
+  CARGO_PROFILE_RELEASE_STRIP: debuginfo
+  MACOSX_DEPLOYMENT_TARGET: '13.0'
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: macos-26, arch: arm64, name: macOS-Apple-Silicon}
+          - {runner: macos-15-intel, arch: x86_64, name: macOS-Intel}
+          - {runner: ubuntu-24.04, arch: x86_64, name: Linux-x64}
+          - {runner: ubuntu-24.04-arm, arch: aarch64, name: Linux-ARM64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      ARCH: ${{ matrix.arch }}
+      BASE: Linkdrop-0.25.0-beta.2-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - name: Verify source and target
+        run: |
+          test "$(git rev-parse HEAD)" = "$SOURCE"
+          test "$(uname -m)" = "$ARCH"
+          rustup toolchain install 1.100.1 --profile minimal
+      - name: Linux build and display dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends build-essential pkg-config libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev libgtk-3-dev libdbus-1-dev libudev-dev xvfb xauth xdotool wmctrl openbox imagemagick dbus-x11 fonts-dejavu-core ffmpeg python3-venv
+      - name: Compile the locked Rust workspace
+        run: |
+          cargo +1.100.1 build --release --locked --manifest-path rust/Cargo.toml -p linkdrop-desktop
+          mkdir assets
+      - name: Package, extract and launch the signed Mac app
+        if: runner.os == 'macOS'
+        run: |
+          LC_ALL=C grep -aqF '0.25.0-beta.2' rust/target/release/Linkdrop
+          python3 rust/scripts/package_macos.py rust/target/release/Linkdrop mac --arch "$ARCH"
+          mv mac/*.zip "assets/$BASE.zip"
+          ditto -x -k "assets/$BASE.zip" checked
+          app="$PWD/checked/Linkdrop.app"
+          test "$(plutil -extract LinkdropVersion raw "$app/Contents/Info.plist")" = 0.25.0-beta.2
+          codesign --verify --strict --verbose=2 "$app"
+          test "$(lipo -archs "$app/Contents/MacOS/Linkdrop")" = "$ARCH"
+          test -s "$app/Contents/Resources/Linkdrop.icns"
+          otool -L "$app/Contents/MacOS/Linkdrop"
+          "$app/Contents/MacOS/Linkdrop" >app.log 2>&1 &
+          pid=$!
+          sleep 8
+          if ! kill -0 "$pid"; then cat app.log; echo "::error::Linkdrop exited during launch"; exit 1; fi
+          kill -TERM "$pid"
+          wait "$pid" || true
+      - name: Build Linux archive and Debian package
+        if: runner.os == 'Linux'
+        run: |
+          LC_ALL=C grep -aqF '0.25.0-beta.2' rust/target/release/Linkdrop
+          mkdir -p "$BASE"
+          install -m755 rust/target/release/Linkdrop "$BASE/"
+          cp rust/README.md LICENSE THIRD-PARTY-NOTICES.md Linkdrop.png "$BASE/"
+          tar czf "assets/$BASE.tar.gz" "$BASE"
+          mkdir -p pkg/DEBIAN pkg/usr/bin pkg/usr/share/{applications,doc/linkdrop,icons/hicolor/256x256/apps}
+          install -m755 "$BASE/Linkdrop" pkg/usr/bin/linkdrop
+          cp Linkdrop.png pkg/usr/share/icons/hicolor/256x256/apps/linkdrop.png
+          cp LICENSE pkg/usr/share/doc/linkdrop/copyright
+          cp rust/README.md THIRD-PARTY-NOTICES.md pkg/usr/share/doc/linkdrop/
+          cat >pkg/usr/share/applications/net.divemost.linkdrop.desktop <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=Linkdrop
+          Comment=Save video or audio from supported websites
+          Exec=linkdrop
+          Icon=linkdrop
+          Terminal=false
+          Categories=AudioVideo;Network;
+          DESKTOP
+          glibc=$(objdump -T pkg/usr/bin/linkdrop | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1 | cut -d_ -f2)
+          echo "::notice::Highest required glibc version $glibc"
+          ldd pkg/usr/bin/linkdrop
+          cat >pkg/DEBIAN/control <<DEB
+          Package: linkdrop
+          Version: 0.25.0~beta.2
+          Architecture: $(dpkg --print-architecture)
+          Maintainer: Divemost <noreply@github.com>
+          Depends: libc6 (>= $glibc), libgcc-s1, libxkbcommon0, libx11-6, libxcursor1, libxi6, libxrandr2, libwayland-client0, libfontconfig1, libxcb1, libdbus-1-3
+          Recommends: xdg-desktop-portal, xdg-utils
+          Suggests: yt-dlp, ffmpeg
+          Description: Desktop video and audio downloader
+           Graphical frontend for separately installed yt-dlp and FFmpeg.
+          DEB
+          dpkg-deb --root-owner-group --build pkg "assets/$BASE.deb"
+          dpkg-deb -x "assets/$BASE.deb" unpacked
+          mkdir checked
+          tar xzf "assets/$BASE.tar.gz" -C checked
+          cmp "checked/$BASE/Linkdrop" unpacked/usr/bin/linkdrop
+      - name: Test Linux packages with a real desktop and two loopback downloads
+        if: runner.os == 'Linux'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install 'yt-dlp==2026.12.6'
+          npm install --prefix "$RUNNER_TEMP/tools" 'deno@2.9.9'
+          export PATH="$RUNNER_TEMP/venv/bin:$RUNNER_TEMP/tools/node_modules/.bin:$PATH"
+          mkdir evidence
+          xvfb-run -a -s '-screen 0 1920x1080x24 -dpi 96' dbus-run-session -- bash -ec '
+            openbox >evidence/wm.log 2>&1 &
+            sleep 2
+            python3 -u rust/tests/linux_gui_smoke.py "checked/$BASE/Linkdrop" evidence
+          ' || { echo "::error::$(tail -c 1000 evidence/first-launch.log 2>/dev/null | tr '\n' ' ')"; exit 1; }
+      - name: Keep the Linux desktop screenshots for layout review
+        if: always() && runner.os == 'Linux'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: evidence-${{ matrix.name }}
+          path: evidence/
+          if-no-files-found: warn
+      - name: Record verified packages
+        run: |
+          cd assets
+          shasum -a 256 ./* | while read -r hash file; do echo "::notice::$hash  $file"; done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ${{ matrix.name }}
+          path: assets/*
+          compression-level: 0
+          if-no-files-found: error
+  windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-latest, arch: X64, target: x86_64-pc-windows-msvc, machine: '0x8664', name: x64}
+          - {runner: windows-11-arm, arch: Arm64, target: aarch64-pc-windows-msvc, machine: '0xaa64', name: ARM64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - name: Install native Rust toolchain
+        shell: pwsh
+        env:
+          ARCH: ${{ matrix.arch }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne $env:ARCH) { throw "Expected a native Windows $env:ARCH host" }
+          if ((git rev-parse HEAD) -ne $env:SOURCE) { throw 'Unexpected source commit' }
+          if (!(Get-Command rustup -ErrorAction SilentlyContinue)) {
+            $init = if ($env:ARCH -eq 'Arm64') { 'aarch64' } else { 'x86_64' }
+            Invoke-WebRequest "https://win.rustup.rs/$init" -OutFile "$env:RUNNER_TEMP/rustup-init.exe"
+            & "$env:RUNNER_TEMP/rustup-init.exe" -y --profile minimal --default-toolchain none
+            $env:PATH = "$HOME/.cargo/bin;$env:PATH"
+            "$HOME/.cargo/bin" >> $env:GITHUB_PATH
+          }
+          rustup toolchain install "1.100.1-$env:TARGET" --profile minimal
+      - name: Build and verify the MSVC executable
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+          MACHINE: ${{ matrix.machine }}
+        run: |
+          cargo "+1.100.1-$env:TARGET" build --release --locked --manifest-path rust/Cargo.toml -p linkdrop-desktop
+          if ($LASTEXITCODE) { Write-Host "::error::Compilation failed"; exit 1 }
+          $exe = "$PWD/rust/target/release/Linkdrop.exe"
+          if ((Get-Item $exe).VersionInfo.ProductVersion -ne '0.25.0-beta.2') { throw 'Incorrect embedded product version' }
+          $pe = [IO.File]::ReadAllBytes($exe)
+          if ([BitConverter]::ToUInt16($pe, [BitConverter]::ToInt32($pe,60)+4) -ne [Convert]::ToUInt16($env:MACHINE, 16)) { throw 'Wrong Windows architecture' }
+          if (Select-String -Path $exe -Pattern 'Mingw-w64' -SimpleMatch -Quiet) { throw 'Expected an MSVC build, found MinGW runtime' }
+          cargo "+1.100.1-$env:TARGET" test --release --locked --manifest-path rust/Cargo.toml -p linkdrop-desktop --bin Linkdrop warm_up
+          if ($LASTEXITCODE) { Write-Host "::error::Warm-up tests failed"; exit 1 }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: windows-${{ matrix.name }}-binary
+          path: rust/target/release/Linkdrop.exe
+          if-no-files-found: error
+  windows-installer:
+    needs: windows
+    strategy:
+      fail-fast: false
+      matrix:
+        name: [x64, ARM64]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.SOURCE }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: windows-${{ matrix.name }}-binary
+          path: stage
+      - name: Package the native executable with the per-user installer
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends nsis
+          mkdir assets
+          cp rust/README.md stage/README.txt
+          cp LICENSE THIRD-PARTY-NOTICES.md stage/
+          base="Linkdrop-0.25.0-beta.2-Rust-Windows-$NAME"
+          cp stage/Linkdrop.exe "assets/$base-Portable.exe"
+          makensis -V2 -WX -DVERSION=0.25.0-beta.2 "-DFILEVERSION=0.25.0.$(<rust/BUILD_NUMBER)" "-DSTAGE=$PWD/stage" "-DOUTFILE=$PWD/assets/$base-Setup.exe" rust/installer/Linkdrop.nsi
+          7z x -ochecked assets/*Setup.exe Linkdrop.exe
+          cmp stage/Linkdrop.exe checked/Linkdrop.exe
+          cd assets
+          sha256sum ./* | while read -r hash file; do echo "::notice::$hash  $file"; done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Windows-${{ matrix.name }}
+          path: assets/*
+          compression-level: 0
+          if-no-files-found: error
+  windows-launch:
+    needs: windows-installer
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {runner: windows-latest, name: x64}
+          - {runner: windows-11-arm, name: ARM64}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Windows-${{ matrix.name }}
+          path: arm
+      - name: Stage the files with the shared Windows test scripts
+        shell: pwsh
+        run: |
+          Copy-Item distribution/test/*.ps1 arm/
+          Rename-Item (Get-Item arm/*Portable.exe).FullName Linkdrop.exe
+      - name: Test first-launch icons, Settings, maximize, shortcuts and uninstall as a standard user
+        shell: pwsh
+        run: |
+          Set-Location arm
+          # A first-login web experience can cover the entire disposable Windows 11
+          # test VM, even with Linkdrop on top. Minimize it for this test only.
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.Runtime.InteropServices;
+          public static class DesktopTest {
+              [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hwnd,System.Text.StringBuilder cls,int size);
+              [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd,out uint pid);
+              [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr hwnd, int command);
+              [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(long p);
+          }
+          '@
+          $covered = @()
+          for ($layer = 0; $layer -lt 4; $layer++) {
+            $h = [DesktopTest]::WindowFromPoint(([long]112 -shl 32) -bor 771)
+            if (!$h -or $h -in $covered) { continue }
+            [uint32]$owner = 0
+            $null = [DesktopTest]::GetWindowThreadProcessId($h,[ref]$owner)
+            $app = Get-Process -Id $owner -ErrorAction SilentlyContinue
+            $class = [Text.StringBuilder]::new(128)
+            $null = [DesktopTest]::GetClassName($h,$class,128)
+            if ($app.ProcessName -eq 'WWAHost' -or ($app.ProcessName -eq 'explorer' -and $class.ToString() -eq 'UserOOBEWindowClass')) {
+              $covered += $h
+              $null = [DesktopTest]::ShowWindowAsync($h,6)
+              Write-Host "::notice::Minimized Windows welcome window $class for the UI test"
+              Start-Sleep -Milliseconds 800
+            }
+          }
+          $user = 'LinkdropTest'
+          $pw = ConvertTo-SecureString ((New-Guid).Guid+'aA7!') -AsPlainText -Force
+          $work = Join-Path $env:PUBLIC 'LinkdropTest'
+          New-Item -ItemType Directory $work | Out-Null
+          Copy-Item *.exe,*.ps1 -Destination $work
+          New-LocalUser -Name $user -Password $pw | Out-Null
+          try {
+            Add-LocalGroupMember -Group Users -Member $user
+            icacls $work /grant "$($user):(OI)(CI)M" /T
+            $cred = [pscredential]::new("$env:COMPUTERNAME\$user", $pw)
+            $proc = Start-Process -FilePath (Get-Command pwsh).Source -Credential $cred -LoadUserProfile -WorkingDirectory $work -ArgumentList "-NoProfile -File $work\Verify.ps1" -PassThru
+            if (!$proc.WaitForExit(160000)) { throw 'Timed out' }
+            $log = Get-Content "$work\result.txt"
+            foreach ($entry in $log) { if ($entry -match "^First responsive window after [0-9]+ ms$") { Write-Host "::notice::$entry" } }
+            $log
+            if ($proc.ExitCode -ne 0 -or $log[-1] -ne 'PASS') { throw "Runner $($proc.ExitCode) $log" }
+          } catch {
+            Write-Host "::error::$($_.Exception.Message)"
+            throw
+          } finally {
+            foreach ($h in $covered) { $null = [DesktopTest]::ShowWindowAsync($h,9) }
+            Remove-LocalUser -Name $user
+          }
+  universal:
+    needs: package
+    runs-on: macos-15-intel
+    timeout-minutes: 12
+    env:
+      ZIP: Linkdrop-0.25.0-beta.2-macOS-Universal.zip
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: macOS-Intel
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: macOS-Apple-Silicon
+      - name: Extract and check the two native packages
+        run: |
+          set -euo pipefail
+          ditto -x -k *-Intel.zip intel
+          ditto -x -k *-Apple-Silicon.zip apple
+          for dir in intel apple; do codesign --verify --strict --verbose=2 "$dir/Linkdrop.app"; done
+          cmp intel/Linkdrop.app/Contents/Info.plist apple/Linkdrop.app/Contents/Info.plist
+      - name: Merge the two 64-bit slices and ad hoc sign the final bundle
+        run: |
+          set -euo pipefail
+          trap 'echo "::error::Failed command $BASH_COMMAND at $LINENO"' ERR
+          exe=Linkdrop.app/Contents/MacOS/Linkdrop
+          ditto apple/Linkdrop.app Linkdrop.app
+          lipo -create "intel/$exe" "apple/$exe" -output "$exe"
+          chmod +x "$exe"
+          codesign --force --sign - --timestamp=none Linkdrop.app
+          codesign --verify --strict --all-architectures --verbose=2 Linkdrop.app
+          lipo "$exe" -verify_arch x86_64 arm64
+          echo "::notice::$(lipo -archs "$exe")"
+          ditto -c -k --sequesterRsrc --keepParent Linkdrop.app "$ZIP"
+          echo "::notice::$(shasum -a 256 "./$ZIP")"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: macOS-Universal
+          path: Linkdrop-*-macOS-Universal.zip
+          compression-level: 0
+          if-no-files-found: error
+  macos-launch:
+    needs: universal
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    env:
+      ZIP: Linkdrop-0.25.0-beta.2-macOS-Universal.zip
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: macOS-Universal
+      - name: Extract the exact Universal archive
+        run: |
+          ditto -x -k "$ZIP" test
+          codesign --verify --strict --all-architectures --verbose=2 test/Linkdrop.app
+          lipo test/Linkdrop.app/Contents/MacOS/Linkdrop -verify_arch x86_64 arm64
+      - name: Check that the native app creates a visible window
+        run: |
+          set -euo pipefail
+          cat > window.swift <<'SWIFT'
+          import Foundation
+          import CoreGraphics
+          let pid = Int(CommandLine.arguments[1])!
+          for _ in 0..<40 {
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String:Any]] ?? []
+              for item in windows where item["kCGWindowOwnerPID"] as? Int == pid {
+                  if let b = item["kCGWindowBounds"] as? [String:Any], let w = b["Width"] as? Double, let h = b["Height"] as? Double, w >= 650 && h >= 400 {
+                      print("::notice::Visible Linkdrop window, \(w) x \(h)")
+                      exit(0)
+                  }
+              }
+              Thread.sleep(forTimeInterval: 0.25)
+          }
+          print("::error::No visible Linkdrop window for process \(pid)")
+          exit(1)
+          SWIFT
+          swiftc window.swift -o check-window 2> swift.log || { echo "::error::$(head -c 700 swift.log | tr '\n' ' ')"; exit 1; }
+          test/Linkdrop.app/Contents/MacOS/Linkdrop >launch.log 2>&1 &
+          pid=$!
+          trap 'kill -TERM "$pid" 2>/dev/null || true' EXIT
+          ./check-window "$pid" || { tail -25 launch.log; exit 1; }
+          sleep 3
+          kill -0 "$pid"
+  notices:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ env.SOURCE }}
+          path: src
+          persist-credentials: false
+      - name: Update the Beta 1 notices for the MSVC x64 build
+        run: |
+          set -euo pipefail
+          test "$(git -C src rev-parse HEAD)" = "$SOURCE"
+          rustup toolchain install 1.100.1 --profile minimal
+          cd src/rust
+          cargo +1.100.1 fetch --locked
+          cargo +1.100.1 tree --locked --workspace --target x86_64-pc-windows-msvc --edges normal,build --prefix none -f '{p}' > "$RUNNER_TEMP/msvc-tree.txt"
+          cargo +1.100.1 metadata --locked --format-version 1 > "$RUNNER_TEMP/metadata.json"
+          cd "$GITHUB_WORKSPACE"
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --retry 3 -o beta1-notices.zip \
+            https://github.com/divemost/divemost-linkdrop/releases/download/v0.25.0-beta.1/Linkdrop-0.25.0-beta.1-Third-Party-Notices.zip
+          echo "c770058ab4a8461c0824723ab5920111ee50c1e048d24ff7b1aa2b212f986221  beta1-notices.zip" | sha256sum -c
+          mkdir assets
+          python3 -I distribution/notices.py beta1-notices.zip "$RUNNER_TEMP/msvc-tree.txt" "$RUNNER_TEMP/metadata.json" \
+            src/rust/Cargo.lock "${CARGO_HOME:-$HOME/.cargo}/registry/src" 0.25.0-beta.2 "$SOURCE" \
+            assets/Linkdrop-0.25.0-beta.2-Third-Party-Notices.zip
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: notices
+          path: assets/*
+          if-no-files-found: error
+  stage:
+    needs: [package, windows-launch, universal, macos-launch, notices]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: '{Linux-x64,Linux-ARM64,Windows-x64,Windows-ARM64,macOS-Universal,notices}'
+          path: assets
+          merge-multiple: true
+      - name: Check platform, app bundles, package contents and launch permissions
+        run: |
+          set -euo pipefail
+          cd assets
+          ls -l
+          test "$(ls | wc -l)" -eq 10
+          unzip -tq *Notices.zip
+          for arch in x64 ARM64; do
+            7z x "-o../win-$arch" *Windows-$arch-Setup.exe Linkdrop.exe
+            cmp "../win-$arch/Linkdrop.exe" *Windows-$arch-Portable.exe
+            if [[ "$arch" = x64 ]]; then deb=amd64; machine=x86-64; else deb=arm64; machine=aarch64; fi
+            dpkg-deb -x *Linux-$arch.deb "../linux-$arch"
+            test "$(dpkg-deb -f *Linux-$arch.deb Architecture)" = "$deb"
+            test "$(dpkg-deb -f *Linux-$arch.deb Version)" = 0.25.0~beta.2
+            test -x "../linux-$arch/usr/bin/linkdrop"
+            file "../linux-$arch/usr/bin/linkdrop" | grep -q "ELF 64-bit.*$machine"
+            tar -xzOf *Linux-$arch.tar.gz "Linkdrop-0.25.0-beta.2-Linux-$arch/Linkdrop" | cmp - "../linux-$arch/usr/bin/linkdrop"
+          done
+          python3 -I ../distribution/verify.py || { echo "::error::Architecture validation failed"; exit 1; }
+          export LC_ALL=C
+          sha256sum Linkdrop-* > SHA256SUMS.txt
+          sha256sum --strict -c SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create the private draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if gh release view v0.25.0-beta.2 --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::A v0.25.0-beta.2 release already exists; refusing to change it."
+            exit 1
+          fi
+          gh release create v0.25.0-beta.2 --repo "$GITHUB_REPOSITORY" --draft --prerelease --target "$SOURCE" \
+            --title 'Linkdrop 0.25.0 Beta 2 — Windows, macOS and Linux' \
+            --notes 'Draft for testing. Release notes will be added before publishing.' \
+            assets/*
+          gh release view v0.25.0-beta.2 --repo "$GITHUB_REPOSITORY" --json isDraft,assets --jq '"draft=\(.isDraft) files=\(.assets|length)"'
