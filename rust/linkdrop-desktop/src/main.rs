@@ -1228,8 +1228,11 @@ fn is_warm_up(args: impl IntoIterator<Item = OsString>) -> bool {
 }
 
 fn main() -> iced::Result {
-    // The installer runs this once so the new exe is scanned during install; it must stay inert (no dialog, lock, window, files or network).
+    // The installer runs this once so the new exe is scanned during install and
+    // the system fonts the first window would read are loaded (and cached by
+    // Windows). It then exits: no dialog, lock, window, settings, files or network.
     if is_warm_up(std::env::args_os()) {
+        let _ = iced::advanced::graphics::text::font_system();
         return Ok(());
     }
     if !matches!(linkdrop_core::unprivileged_session(), Ok(true)) {
