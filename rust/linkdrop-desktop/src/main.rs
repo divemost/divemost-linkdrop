@@ -22,7 +22,7 @@ use std::{
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Arc,
+        mpsc, Arc, Mutex, PoisonError,
     },
     thread,
     time::{Duration, Instant},
@@ -43,6 +43,11 @@ fn window_icon() -> window::Icon {
     let (width, height) = rgba.dimensions();
     window::icon::from_rgba(rgba.into_raw(), width, height).expect("RGBA window icon")
 }
+
+/// Set with `Release` by the background thread in `main` once the system
+/// fonts have been parsed, and read with `Acquire` when the app state is
+/// built, so a warm start that already has them skips the logo screen.
+static FONTS_READY: AtomicBool = AtomicBool::new(false);
 
 const CONTENT: &[&str] = &["Video + audio", "Video only", "Audio only"];
 const VIDEO: &[&str] = &["MP4", "MKV"];
@@ -80,6 +85,8 @@ struct Worker {
 #[derive(Clone, Debug)]
 enum Message {
     Tick,
+    FontsReady,
+    FontsFrame(Instant),
     #[cfg(not(target_os = "linux"))]
     SystemTheme(theme::Mode),
     #[cfg(target_os = "linux")]
@@ -137,6 +144,10 @@ struct App {
     draft: Settings,
     profiles: Vec<browser_profiles::Profile>,
     page: Page,
+    fonts_ready: bool,
+    startup: Instant,
+    // The newest redraw tick while the fonts load drives the loading bar.
+    frame_at: Instant,
     main_id: window::Id,
     dialog: Option<window::Id>,
     settings_error: String,
@@ -212,6 +223,9 @@ impl App {
             profiles: Vec::new(),
             settings,
             page: Page::Main,
+            fonts_ready: FONTS_READY.load(Ordering::Acquire),
+            startup: Instant::now(),
+            frame_at: Instant::now(),
             main_id: window::Id::unique(),
             dialog: None,
             settings_error: String::new(),
@@ -287,6 +301,16 @@ impl App {
             window::close_requests().map(Message::CloseRequested),
             window::resize_events().map(|(id, size)| Message::WindowResized(id, size)),
         ];
+        // Redraw the logo screen at a fixed ~30 fps rather than following
+        // the monitor: every redraw BitBlts the whole window on the CPU
+        // while the font thread parses, and the timer keeps ticking while
+        // the window is minimised, so the ready-flag check in fonts_tick
+        // always runs. Once the fonts are ready nothing keeps waking the
+        // app.
+        if !self.fonts_ready {
+            subscriptions
+                .push(iced::time::every(Duration::from_millis(33)).map(Message::FontsFrame));
+        }
         #[cfg(not(target_os = "linux"))]
         subscriptions.push(iced::system::theme_changes().map(Message::SystemTheme));
         #[cfg(target_os = "linux")]
@@ -908,9 +932,19 @@ impl App {
             ),
         ])
     }
+    /// Records a redraw while the fonts load; `loaded` ends the logo
+    /// screen, so completion never depends on the boot signal alone.
+    fn fonts_tick(&mut self, at: Instant, loaded: bool) {
+        self.frame_at = at;
+        if loaded {
+            self.fonts_ready = true;
+        }
+    }
     fn update(&mut self, m: Message) -> Task<Message> {
         match m {
             Message::Tick => return self.tick(),
+            Message::FontsFrame(at) => self.fonts_tick(at, FONTS_READY.load(Ordering::Acquire)),
+            Message::FontsReady => self.fonts_ready = true,
             Message::Start
             | Message::Paste
             | Message::Browse
@@ -1279,6 +1313,19 @@ fn main() -> iced::Result {
         }
     };
     let lock = Arc::new(lock);
+    // Parsing every installed system font blocks Iced's first text layout
+    // for seconds after a reboot. Load them on this thread while the first
+    // window shows a logo screen without a single word; `FontsReady` then
+    // swaps in the normal interface.
+    let (fonts_done, fonts_loaded) = iced::futures::channel::oneshot::channel();
+    thread::spawn(move || {
+        let _ = iced::advanced::graphics::text::font_system();
+        FONTS_READY.store(true, Ordering::Release);
+        let _ = fonts_done.send(());
+    });
+    // `daemon` takes an `Fn` boot closure and only ever calls it once; the
+    // receiver waits in a lock until that call takes it out.
+    let fonts_loaded = Mutex::new(Some(fonts_loaded));
     iced::daemon(
         move || {
             let mut app = App::new(lock.clone(), settings.clone());
@@ -1298,10 +1345,31 @@ fn main() -> iced::Result {
                 ..Default::default()
             });
             app.main_id = main_id;
+            // A poisoned lock still hands over the receiver, and a second
+            // boot call that finds None is covered by the ready-flag check
+            // in fonts_tick.
+            let fonts = fonts_loaded
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
             let task = Task::batch([
                 open.map(Message::WindowOpened),
                 app.initial_theme(),
                 app.check_release(true),
+                match fonts {
+                    Some(loaded) => Task::future(async move {
+                        // `Ok(())` means the fonts finished parsing;
+                        // `Err(Canceled)` means the thread died before it
+                        // could signal. Both end the logo screen: the
+                        // normal interface then loads the fonts on its
+                        // first text layout, exactly the behaviour before
+                        // this feature.
+                        match loaded.await {
+                            Ok(()) | Err(_) => Message::FontsReady,
+                        }
+                    }),
+                    None => Task::none(),
+                },
             ]);
             (app, task)
         },
@@ -1322,6 +1390,36 @@ fn main() -> iced::Result {
 #[cfg(test)]
 mod startup_tests {
     use super::*;
+    #[test]
+    fn a_frame_while_fonts_load_keeps_the_logo_screen() {
+        let mut app =
+            App::initial_state(Arc::new(tempfile::tempfile().unwrap()), Settings::default());
+        // No background thread ran in tests, so the logo screen is due.
+        assert!(!app.fonts_ready);
+        let at = Instant::now();
+        app.fonts_tick(at, false);
+        assert_eq!(app.frame_at, at);
+        assert!(!app.fonts_ready);
+        // The message path routes through the same method with the live flag.
+        let later = Instant::now();
+        let _ = app.update(Message::FontsFrame(later));
+        assert_eq!(app.frame_at, later);
+        assert!(!app.fonts_ready);
+    }
+    #[test]
+    fn fonts_tick_with_the_fonts_loaded_ends_the_logo_screen() {
+        let mut app =
+            App::initial_state(Arc::new(tempfile::tempfile().unwrap()), Settings::default());
+        app.fonts_tick(Instant::now(), true);
+        assert!(app.fonts_ready);
+    }
+    #[test]
+    fn the_boot_signal_ends_the_logo_screen_on_its_own() {
+        let mut app =
+            App::initial_state(Arc::new(tempfile::tempfile().unwrap()), Settings::default());
+        let _ = app.update(Message::FontsReady);
+        assert!(app.fonts_ready);
+    }
     fn checking() -> (App, engine::Sender) {
         let mut app = App::initial_state(
             Arc::new(tempfile::tempfile().unwrap()),

@@ -86,7 +86,7 @@ Settings and maximized windows. Windows-specific rendering needs a Windows host.
 
 ## Current implementation and limitations
 
-HTTP(S) URL validation and sequential batches, typed video/audio options, yt-dlp subprocess management, cancellation, bounded event/log queues, anonymous-first direct YouTube sign-in retries, temporary cookie preparation, cross-platform dependency discovery, settings persistence and instance locking. Iced uses the original logo, colours, compact action row and description/control settings layout.
+HTTP(S) URL validation and sequential batches, typed video/audio options, yt-dlp subprocess management, cancellation, bounded event/log queues, anonymous-first direct YouTube sign-in retries, temporary cookie preparation, cross-platform dependency discovery, settings persistence and instance locking. Iced uses the original logo, colours, compact action row and description/control settings layout. The first window shows the logo and a small indeterminate loading bar until a background thread has parsed the installed fonts.
 
 - Practical GUI/download/setup tests and dependency compatibility checks are required before advertising parity.
 - Settings opens in a separate window. Preferences includes appearance, YouTube sign-in and advanced options. To test access or list formats, enter one video link. About opens GitHub releases. The Iced software renderer is selected to reduce the dependency graph; visual parity and performance require smoke testing. Single-instance guard prevents another Rust instance but does not activate the existing one or coordinate with WinForms.
