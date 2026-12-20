@@ -385,6 +385,13 @@ fn bar_style(dark: bool, segment: bool) -> container::Style {
 
 impl App {
     pub(super) fn view(&self, id: iced::window::Id) -> Element<'_, Message> {
+        // Before the fonts are ready no window may lay out a single word —
+        // not even the settings dialog, which cannot be opened from the
+        // logo screen anyway — or the first layout would block on the same
+        // parse the background thread is running.
+        if !self.fonts_ready {
+            return self.logo_screen();
+        }
         if Some(id) == self.dialog {
             return container(self.settings_page())
                 .width(Length::Fill)
@@ -396,13 +403,6 @@ impl App {
                     left: 32.,
                 })
                 .into();
-        }
-        // Before the fonts are ready the main window shows only the logo
-        // screen, which covers the whole window including the row that
-        // would draw the wordmark: no words anywhere, or the first layout
-        // would block on the same parse the background thread is running.
-        if !self.fonts_ready {
-            return self.logo_screen();
         }
         let cap = (880.0 + (self.window_size.width - 1920.0).max(0.0) * 0.2).min(1120.0);
         let body = scrollable(
