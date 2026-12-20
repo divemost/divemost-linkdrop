@@ -36,6 +36,16 @@ const CLIENTS: &[&str] = &[
 const VC: &[&str] = &["Automatic", "H.264 / AVC (widely compatible)", "VP9", "AV1"];
 const AC: &[&str] = &["Automatic", "AAC", "Opus"];
 
+/// Logo screen geometry, in logical pixels: the approved logo at a modest
+/// size, the gap to the loading bar below it, and the bar itself.
+const SPLASH_LOGO: f32 = 96.;
+const SPLASH_GAP: f32 = 28.;
+const BAR_TRACK: f32 = 160.;
+const BAR_SEGMENT: f32 = BAR_TRACK * 0.3;
+const BAR_HEIGHT: f32 = 4.;
+/// One slide of the loading-bar segment across the track, in seconds.
+const BAR_PASS: f32 = 1.2;
+
 fn options(items: &[&str]) -> Vec<String> {
     items.iter().map(|item| item.to_string()).collect()
 }
@@ -341,6 +351,38 @@ fn log_panel(log: &VecDeque<String>, height: f32) -> Element<'_, Message> {
     .into()
 }
 
+/// Left edge of the loading-bar segment `elapsed` seconds after startup.
+/// The segment slides from one end of the track to the other and back with
+/// a smooth ease that fully stops at each end; a segment as wide as the
+/// track (or wider) stays put.
+fn bar_offset(elapsed: f32, track: f32, segment: f32) -> f32 {
+    if segment >= track {
+        return 0.;
+    }
+    let span = track - segment;
+    let eased = 0.5 - 0.5 * (std::f32::consts::PI * elapsed / BAR_PASS).cos();
+    (eased * span).clamp(0., span)
+}
+
+/// Flat, fully rounded quads for the loading bar: the track in the theme's
+/// track colour and the moving segment in its primary colour.
+fn bar_style(dark: bool, segment: bool) -> container::Style {
+    let colour = match (segment, dark) {
+        (true, true) => 0x60d8c5,
+        (true, false) => 0x00645b,
+        (false, true) => 0x354244,
+        (false, false) => 0xdae7e4,
+    };
+    container::Style {
+        background: Some(rgb(colour).into()),
+        border: Border {
+            radius: (BAR_HEIGHT / 2.).into(),
+            ..Border::default()
+        },
+        ..container::Style::default()
+    }
+}
+
 impl App {
     pub(super) fn view(&self, id: iced::window::Id) -> Element<'_, Message> {
         if Some(id) == self.dialog {
@@ -354,6 +396,13 @@ impl App {
                     left: 32.,
                 })
                 .into();
+        }
+        // Before the fonts are ready the main window shows only the logo
+        // screen, which covers the whole window including the row that
+        // would draw the wordmark: no words anywhere, or the first layout
+        // would block on the same parse the background thread is running.
+        if !self.fonts_ready {
+            return self.logo_screen();
         }
         let cap = (880.0 + (self.window_size.width - 1920.0).max(0.0) * 0.2).min(1120.0);
         let body = scrollable(
@@ -382,6 +431,50 @@ impl App {
                 .into();
         }
         body.into()
+    }
+
+    /// The first window while the fonts load: the approved logo and an
+    /// indeterminate loading bar, nothing else. It must never lay out a
+    /// word, or its first frame would block on the font parse. Close
+    /// requests still arrive through the close-requests subscription.
+    fn logo_screen(&self) -> Element<'_, Message> {
+        let elapsed = self
+            .frame_at
+            .checked_duration_since(self.startup)
+            .unwrap_or_default()
+            .as_secs_f32();
+        let dark = self.dark();
+        let segment = container(space::horizontal())
+            .width(BAR_SEGMENT)
+            .height(BAR_HEIGHT)
+            .style(move |_: &Theme| bar_style(dark, true));
+        let bar = container(row![
+            space::horizontal().width(bar_offset(elapsed, BAR_TRACK, BAR_SEGMENT)),
+            segment,
+        ])
+        .width(BAR_TRACK)
+        .height(BAR_HEIGHT)
+        .clip(true)
+        .style(move |_: &Theme| bar_style(dark, false));
+        container(
+            column![
+                image(self.logo.clone())
+                    .width(SPLASH_LOGO)
+                    .height(SPLASH_LOGO),
+                bar,
+            ]
+            .spacing(SPLASH_GAP)
+            .align_x(Horizontal::Center),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .center_x(Length::Fill)
+        .center_y(Length::Fill)
+        .style(|theme: &Theme| container::Style {
+            background: Some(theme.palette().background.into()),
+            ..container::Style::default()
+        })
+        .into()
     }
 
     fn integrated_title(&self) -> bool {
@@ -985,5 +1078,46 @@ impl App {
         page.push(text("Dependency details").size(15))
             .push(log_panel(&self.dependency_log, 120.0))
             .into()
+    }
+}
+
+#[cfg(test)]
+mod loading_bar_tests {
+    use super::{bar_offset, BAR_PASS, BAR_SEGMENT, BAR_TRACK};
+
+    #[test]
+    fn starts_at_the_left_end() {
+        assert_eq!(bar_offset(0., BAR_TRACK, BAR_SEGMENT), 0.);
+    }
+
+    #[test]
+    fn reaches_the_right_end_at_half_a_cycle() {
+        let right = BAR_TRACK - BAR_SEGMENT;
+        assert!((bar_offset(BAR_PASS, BAR_TRACK, BAR_SEGMENT) - right).abs() < 0.01);
+    }
+
+    #[test]
+    fn returns_to_the_left_end_at_a_full_cycle() {
+        assert!(bar_offset(2. * BAR_PASS, BAR_TRACK, BAR_SEGMENT).abs() < 0.01);
+    }
+
+    #[test]
+    fn never_leaves_the_track() {
+        let right = BAR_TRACK - BAR_SEGMENT;
+        // Twelve seconds of millisecond samples cover several full cycles.
+        for step in 0..12_000 {
+            let offset = bar_offset(step as f32 / 1000., BAR_TRACK, BAR_SEGMENT);
+            assert!(
+                (0. ..=right).contains(&offset),
+                "{offset} px at {} ms",
+                step
+            );
+        }
+    }
+
+    #[test]
+    fn a_segment_as_wide_as_the_track_stays_put() {
+        assert_eq!(bar_offset(0., BAR_TRACK, BAR_TRACK), 0.);
+        assert_eq!(bar_offset(BAR_PASS, BAR_TRACK, BAR_TRACK + 1.), 0.);
     }
 }
