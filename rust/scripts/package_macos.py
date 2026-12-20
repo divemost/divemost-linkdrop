@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Package a native macOS development build; no Developer ID credentials needed."""
+"""Package a native macOS build; no Developer ID credentials needed."""
 import argparse
 import pathlib
 import plistlib
@@ -59,7 +59,9 @@ def main():
         "CFBundleName": "Linkdrop",
         "CFBundlePackageType": "APPL",
         "CFBundleShortVersionString": core_version,
-        "CFBundleVersion": core_version,
+        "CFBundleVersion": (ROOT / "rust/BUILD_NUMBER").read_text().strip(),
+        "CFBundleGetInfoString": f"Linkdrop {version}",
+        "LinkdropVersion": version,
         "LSMinimumSystemVersion": "13.0",
         "NSHighResolutionCapable": True,
     }
@@ -72,7 +74,7 @@ def main():
     # Ad-hoc signing is development signing, not Gatekeeper distribution trust.
     run("codesign", "--force", "--sign", "-", app)
     run("codesign", "--verify", "--strict", "--verbose=2", app)
-    archive = output / f"Linkdrop-{version}-macOS-{args.arch}-dev.zip"
+    archive = output / f"Linkdrop-{version}-macOS-{args.arch}.zip"
     run("ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, archive)
     print(f"Packaged {archive}")
 

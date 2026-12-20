@@ -1,323 +1,1546 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#![cfg_attr(all(windows,not(debug_assertions)),windows_subsystem="windows")]
+#![cfg_attr(windows, windows_subsystem = "windows")]
+mod browser_profiles;
+#[cfg(target_os = "linux")]
+mod linux_theme;
 mod settings;
-use iced::{alignment::Horizontal,clipboard,theme,window,Color,Element,Length,Size,Subscription,Task,Theme};
-use iced::widget::{button,checkbox,column,container,horizontal_space,image,pick_list,progress_bar,row,scrollable,svg,text,text_input,Column};
-use linkdrop_core::{Batch,engine::{self,AudioCodec,Auth,Content,Event,Format,Media,Purpose,Request,VideoCodec},dependencies::{self,ToolStatus}};
-use std::{collections::VecDeque,path::PathBuf,sync::{atomic::{AtomicBool,Ordering},mpsc,Arc},thread,time::{Duration,Instant}};
+mod views;
+#[cfg(windows)]
+mod windows_frame;
+use iced::widget::image;
+use iced::{clipboard, theme, window, Color, Size, Subscription, Task, Theme};
+use linkdrop_core::release_check::{self, Release};
+use linkdrop_core::{
+    dependencies::{self, Install, ToolStatus},
+    engine::{self, AudioCodec, Auth, Content, Event, Format, Media, Purpose, Request, VideoCodec},
+    Batch,
+};
 use settings::Settings;
+use std::{
+    collections::VecDeque,
+    ffi::OsString,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc, Mutex, PoisonError,
+    },
+    thread,
+    time::{Duration, Instant},
+};
 
-const VERSION:&str=env!("CARGO_PKG_VERSION");
-const CONTENT:&[&str]=&["Video + audio","Video only","Audio only"];
-const VIDEO:&[&str]=&["MP4","MKV"];
-const AUDIO:&[&str]=&["MP3","M4A","Opus","FLAC","WAV","Original audio"];
-const RESOLUTION:&[&str]=&["Best available","2160p (4K)","1440p","1080p","720p","480p","360p"];
-const BITRATE:&[&str]=&["Best (variable)","320 kbps","192 kbps","128 kbps"];
-const THEME:&[&str]=&["System","Light","Dark"];
-const SIGNIN:&[&str]=&["No sign-in fallback","Use an exported cookie file","Use my browser"];
-const CLIENTS:&[&str]=&["Automatic","Android VR","Embedded web","Mobile web","Web","TV","iOS","Android"];
-const VC:&[&str]=&["Automatic","H.264 / AVC (widely compatible)","VP9","AV1"];
-const AC:&[&str]=&["Automatic","AAC","Opus"];
-const RELEASES:&str="https://github.com/divemost/divemost-linkdrop/releases";
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Page { Main, Settings, Dependencies }
-#[derive(Clone,Copy,Debug,PartialEq,Eq)]
-enum Kind { Scan, Media, Update }
-struct Worker { kind:Kind, rx:mpsc::Receiver<Event>, cancel:Arc<AtomicBool>, started:Instant }
-#[derive(Clone,Debug)]
+const SETTINGS_SIZE: Size = Size::new(860., 832.);
+// The window opens at its minimum: the smallest height that shows the main page,
+// including the result line under the actions, without a scrollbar. Windows draws
+// its 44 px title bar inside the window; macOS and Linux show a larger logo row
+// and more padding below the system title bar instead.
+const MAIN_SIZE: Size = Size::new(840., if cfg!(windows) { 500. } else { 530. });
+const MAIN_MIN_SIZE: Size = Size::new(700., MAIN_SIZE.height);
+const LOGO: &[u8] = include_bytes!("../../../Linkdrop.png");
+fn window_icon() -> window::Icon {
+    let rgba = ::image::load_from_memory(LOGO)
+        .expect("Embedded Linkdrop logo")
+        .into_rgba8();
+    let (width, height) = rgba.dimensions();
+    window::icon::from_rgba(rgba.into_raw(), width, height).expect("RGBA window icon")
+}
+
+/// Set with `Release` by the background thread in `main` once the system
+/// fonts have been parsed, and read with `Acquire` when the app state is
+/// built, so a warm start that already has them skips the logo screen.
+static FONTS_READY: AtomicBool = AtomicBool::new(false);
+
+const CONTENT: &[&str] = &["Video + audio", "Video only", "Audio only"];
+const VIDEO: &[&str] = &["MP4", "MKV"];
+const AUDIO: &[&str] = &["MP3", "M4A", "Opus", "FLAC", "WAV", "Original audio"];
+const RESOLUTION: &[&str] = &[
+    "Best available",
+    "2160p (4K)",
+    "1440p",
+    "1080p",
+    "720p",
+    "480p",
+    "360p",
+];
+const BITRATE: &[&str] = &["Best (variable)", "320 kbps", "192 kbps", "128 kbps"];
+const RELEASES: &str = "https://github.com/divemost/divemost-linkdrop/releases";
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Page {
+    Main,
+    Preferences,
+    Dependencies,
+    About,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Scan,
+    Media(Purpose),
+    Update,
+}
+struct Worker {
+    kind: Kind,
+    rx: mpsc::Receiver<Event>,
+    cancel: Arc<AtomicBool>,
+    started: Instant,
+}
+#[derive(Clone, Debug)]
 enum Message {
-    Tick, CloseRequested(window::Id), Links(String), Paste, Pasted(Option<String>), Content(String), Format(String), Quality(String),
-    Folder(String), Browse, PickFolder(Option<PathBuf>), Start, Cancel, ToggleDetails,
-    ShowSettings, Tab(usize), Theme(String), SignIn(String), Credential(String), BrowseCredential, PickCredential(Option<PathBuf>),
-    Client(String), Alternative(bool), Diagnostics(bool), VideoCodec(String), AudioCodec(String),
-    Save, Back, Inspect, Test, Dependencies, Check, ReleasePage, DependencyLink(&'static str), UpgradeDependency(usize),
+    Tick,
+    FontsReady,
+    FontsFrame(Instant),
+    #[cfg(not(target_os = "linux"))]
+    SystemTheme(theme::Mode),
+    #[cfg(target_os = "linux")]
+    PollSystemTheme,
+    #[cfg(target_os = "linux")]
+    LinuxSystemTheme(Option<bool>),
+    CloseRequested(window::Id),
+    WindowResized(window::Id, Size),
+    WindowOpened(window::Id),
+    DragSettings,
+    #[cfg(windows)]
+    Frame(windows_frame::Action),
+    Links(String),
+    Paste,
+    Pasted(Option<String>),
+    Content(String),
+    Format(String),
+    Quality(String),
+    Folder(String),
+    Browse,
+    PickFolder(Option<PathBuf>),
+    Start,
+    Cancel,
+    ToggleDetails,
+    ShowSettings(Page),
+    Theme(String),
+    SignIn(String),
+    Credential(String),
+    SelectProfile(browser_profiles::Profile),
+    RefreshProfiles,
+    BrowseCredential,
+    PickCredential(Option<PathBuf>),
+    Client(String),
+    Alternative(bool),
+    Diagnostics(bool),
+    VideoCodec(String),
+    AudioCodec(String),
+    Save,
+    Back,
+    CheckLink(String),
+    Diagnostic(Purpose),
+    Check,
+    ReleasePage,
+    CheckForUpdates(bool),
+    ReleaseChecked(Result<Option<Release>, String>),
+    OpenNewRelease,
+    DependencyLink(&'static str),
+    UpgradeDependency(usize),
+    UpdateAll,
+    InstallMissing(Install),
 }
 struct App {
-    _lock:std::fs::File, settings:Settings, draft:Settings, page:Page, tab:usize,
-    links:String, content:String, format:String, quality:String, folder:String,
-    rows:Vec<ToolStatus>, worker:Option<Worker>, details:bool, log:VecDeque<String>,
-    status:String, detail:String, progress:f32, dependency_log:VecDeque<String>, dependency_status:String,
-    dependency_detail:String, dependency_progress:f32, close_after:Option<window::Id>, system_dark:bool,
-    logo:image::Handle,
+    _lock: Arc<std::fs::File>,
+    settings: Settings,
+    draft: Settings,
+    profiles: Vec<browser_profiles::Profile>,
+    page: Page,
+    fonts_ready: bool,
+    startup: Instant,
+    // The newest redraw tick while the fonts load drives the loading bar.
+    frame_at: Instant,
+    main_id: window::Id,
+    dialog: Option<window::Id>,
+    settings_error: String,
+    links: String,
+    check_link: String,
+    content: String,
+    format: String,
+    quality: String,
+    folder: String,
+    rows: Vec<ToolStatus>,
+    initial_scan_pending: bool,
+    worker: Option<Worker>,
+    pending_media: Option<Purpose>,
+    details: bool,
+    log: VecDeque<String>,
+    status: String,
+    detail: String,
+    progress: f32,
+    dependency_log: VecDeque<String>,
+    dependency_status: String,
+    dependency_detail: String,
+    dependency_progress: f32,
+    close_after: Option<window::Id>,
+    new_release: Option<Release>,
+    release_status: String,
+    system_dark: bool,
+    logo: image::Handle,
+    chevrons: [image::Handle; 4],
+    window_size: Size,
+    #[cfg(windows)]
+    frame: windows_frame::Frame,
+    update_queue: VecDeque<(usize, linkdrop_core::package_updates::Package)>,
+    #[cfg(target_os = "linux")]
+    theme_query_pending: bool,
 }
-fn rgb(h:u32)->Color {Color::from_rgb8((h>>16) as u8,(h>>8) as u8,h as u8)}
-fn options(v:&[&str])->Vec<String>{v.iter().map(|s|s.to_string()).collect()}
-fn selector<'a>(items:&[&str],selected:&str,f:impl Fn(String)->Message+'a)->Element<'a,Message>{
-    pick_list(options(items),Some(selected.to_owned()),f).width(Length::Fill).padding(8).into()
+fn rgb(hex: u32) -> Color {
+    Color::from_rgb8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
-fn action<'a>(label:&str,msg:Option<Message>,primary:bool)->Element<'a,Message>{
-    let b=button(text(label.to_owned()).align_x(Horizontal::Center)).width(Length::Fill).padding([9,12]).style(if primary{button::primary}else{button::secondary});
-    if let Some(m)=msg{b.on_press(m).into()}else{b.into()}
-}
-fn fixed_action<'a>(label:&str,msg:Option<Message>,primary:bool,width:f32)->Element<'a,Message>{
-    container(action(label,msg,primary)).width(width).into()
-}
-fn setting_row<'a>(title:&str,description:&str,control:Element<'a,Message>,muted:Color)->Element<'a,Message>{
-    row![column![text(title.to_owned()).size(15),text(description.to_owned()).size(13).color(muted)].spacing(4).width(Length::Fill),
-        container(control).width(235)]
-        .spacing(24).align_y(iced::Alignment::Center).padding([10,0]).into()
-}
-fn field<'a>(label:&str,control:Element<'a,Message>)->Element<'a,Message>{
-    column![text(label.to_owned()).size(13),control].spacing(5).width(Length::Fill).into()
-}
-impl App {
-    fn new(lock:std::fs::File)->Self{
-        let settings=settings::load();
-        let first=!settings.setup_complete;
-        let mut a=Self{_lock:lock,folder:settings.folder.clone(),draft:settings.clone(),settings,page:if first{Page::Dependencies}else{Page::Main},tab:0,
-            links:String::new(),content:CONTENT[0].into(),format:VIDEO[0].into(),quality:RESOLUTION[0].into(),rows:dependencies::empty(),worker:None,details:false,
-            log:VecDeque::new(),status:"Checking required tools…".into(),detail:String::new(),progress:0.,dependency_log:VecDeque::new(),dependency_status:"Checking dependencies…".into(),dependency_detail:String::new(),dependency_progress:0.,close_after:None,
-            system_dark:matches!(dark_light::detect(),dark_light::Mode::Dark),logo:image::Handle::from_bytes(include_bytes!("../../../Linkdrop.png").as_slice())};
-        a.scan();a
-    }
-    fn dark(&self)->bool{match self.settings.theme.as_str(){"Light"=>false,"Dark"=>true,_=>self.system_dark}}
-    fn muted(&self)->Color{rgb(if self.dark(){0xbecece}else{0x455759})}
-    fn theme(&self)->Theme{
-        let dark=self.dark();
-        Theme::custom("Linkdrop".into(),theme::Palette{background:rgb(if dark{0x161c1e}else{0xf6f9f8}),text:rgb(if dark{0xebf2f1}else{0x19292b}),primary:rgb(if dark{0x60d8c5}else{0x00645b}),success:rgb(if dark{0x60d8c5}else{0x00645b}),danger:rgb(if dark{0xff9f9f}else{0xb42318})})
-    }
-    fn subscription(&self)->Subscription<Message>{
-        Subscription::batch([iced::time::every(Duration::from_millis(if self.worker.is_some(){80}else{500})).map(|_|Message::Tick),window::close_requests().map(Message::CloseRequested)])
-    }
-    fn busy(&self)->bool{self.worker.is_some()}
-    fn updating(&self)->bool{self.worker.as_ref().is_some_and(|w|w.kind==Kind::Update)}
-    fn downloading(&self)->bool{self.worker.as_ref().is_some_and(|w|w.kind==Kind::Media)}
-    fn ready(&self)->bool{dependencies::tools(&self.rows).is_some()}
-    fn launch(&mut self,kind:Kind,run:impl FnOnce(engine::Sender,Arc<AtomicBool>)+Send+'static){
-        if self.busy(){return}
-        let (tx,rx)=mpsc::sync_channel(1024);
-        let cancel=Arc::new(AtomicBool::new(false));
-        let flag=cancel.clone();
-        self.worker=Some(Worker{kind,rx,cancel,started:Instant::now()});
-        thread::spawn(move||run(tx,flag));
-    }
-    fn scan(&mut self){
-        if self.busy(){return}
-        self.dependency_status="Checking dependencies…".into();self.dependency_progress=0.;self.dependency_detail.clear();self.dependency_log.clear();self.rows=dependencies::empty();
-        self.launch(Kind::Scan,dependencies::scan);
-    }
-    fn upgrade_dependency(&mut self,index:usize){
-        if self.busy(){return}
-        let Some(tool)=self.rows.get(index)else{return};
-        let Some(package)=tool.package.clone()else{return};
-        let answer=rfd::MessageDialog::new()
-            .set_title("Update dependency")
-            .set_description(format!("Update {} using {}? The package manager may update required dependencies or request authorization. Linkdrop will wait for it to finish.",tool.name,package.manager.name()))
-            .set_buttons(rfd::MessageButtons::YesNo).show();
-        if answer!=rfd::MessageDialogResult::Yes{return}
-        self.dependency_status="Preparing package update…".into();
-        self.dependency_log.clear();self.dependency_detail.clear();self.dependency_progress=0.;
-        self.launch(Kind::Update,move|tx,_|dependencies::upgrade(tx,index,package));
-    }
-    fn auth(&self)->Option<Auth>{
-        if self.settings.credential_path.is_empty(){return None}
-        let path=PathBuf::from(&self.settings.credential_path);
-        match self.settings.sign_in.as_str(){ "Use an exported cookie file"=>Some(Auth::CookieFile(path)), "Use my browser"=>Some(Auth::FirefoxProfile(path)), _=>None }
-    }
-    fn media(&self)->Media{
-        let content=match self.content.as_str(){"Video only"=>Content::VideoOnly,"Audio only"=>Content::AudioOnly,_=>Content::VideoAudio};
-        let format=match self.format.as_str(){"MKV"=>Format::Mkv,"MP3"=>Format::Mp3,"M4A"=>Format::M4a,"Opus"=>Format::Opus,"FLAC"=>Format::Flac,"WAV"=>Format::Wav,"Original audio"=>Format::Original,_=>Format::Mp4};
-        let number=self.quality.split_whitespace().next().unwrap_or("").trim_end_matches('p').parse::<u16>().ok();
-        Media{content,format,resolution:if content==Content::AudioOnly{None}else{number},bitrate:if content==Content::AudioOnly{number}else{None},
-            video_codec:match self.settings.video_codec.as_str(){"H.264 / AVC (widely compatible)"=>VideoCodec::Avc,"VP9"=>VideoCodec::Vp9,"AV1"=>VideoCodec::Av1,_=>VideoCodec::Auto},
-            audio_codec:match self.settings.audio_codec.as_str(){"AAC"=>AudioCodec::Aac,"Opus"=>AudioCodec::Opus,_=>AudioCodec::Auto}}
-    }
-    fn qualities(&self)->&'static[&'static str]{if self.content=="Audio only"{if ["Original audio","FLAC","WAV"].contains(&self.format.as_str()){&["Source quality"]}else{BITRATE}}else{RESOLUTION}}
-    fn formats(&self)->&'static[&'static str]{if self.content=="Audio only"{AUDIO}else{VIDEO}}
-    fn start(&mut self,purpose:Purpose){
-        if self.busy(){return}
-        let Some(tools)=dependencies::tools(&self.rows)else{self.status="Required dependencies need attention".into();return};
-        let batch=match Batch::from_input(&self.links){Ok(b)=>b,Err(e)=>{self.status="Invalid video links".into();self.detail=format!("{e:?} — use HTTP or HTTPS links.");return}};
-        let media=self.media();if let Err(e)=media.validate(){self.status="Invalid download settings".into();self.detail=e;return}
-        let client=match self.settings.client.as_str(){"Android VR"=>"android_vr","Embedded web"=>"web_embedded","Mobile web"=>"mweb","Web"=>"web","TV"=>"tv","iOS"=>"ios","Android"=>"android",_=>"default"}.into();
-        let request=Request{batch,target:PathBuf::from(&self.folder),media,tools,auth:self.auth(),alternative_clients:self.settings.alternative_clients,diagnostics:self.settings.diagnostics,client,purpose};
-        self.log.clear();self.detail.clear();self.progress=0.;self.page=Page::Main;self.details=purpose!=Purpose::Download;self.status="Connecting…".into();
-        self.settings.folder=self.folder.clone();if let Err(e)=settings::save(&self.settings){self.detail=format!("Could not save folder: {e}");}
-        self.launch(Kind::Media,move|tx,flag|engine::run_batch(request,tx,flag));
-    }
-    fn cancel(&mut self){if self.updating(){return}if let Some(w)=&self.worker{w.cancel.store(true,Ordering::Release);if w.kind==Kind::Media{self.status="Cancelling…".into()}else{self.dependency_status="Cancelling…".into()}}}
-    fn save_draft(&mut self)->bool{
-        if self.draft.sign_in=="No sign-in fallback"{self.draft.credential_path.clear()}
-        if self.draft.sign_in!="No sign-in fallback"&&(!PathBuf::from(&self.draft.credential_path).is_absolute()||
-            (self.draft.sign_in=="Use my browser"&&!PathBuf::from(&self.draft.credential_path).join("cookies.sqlite").is_file())||
-            (self.draft.sign_in=="Use an exported cookie file"&&!PathBuf::from(&self.draft.credential_path).is_file())){
-            self.detail="Select a valid cookie file or browser profile.".into();return false
-        }
-        let mut s=self.draft.clone();s.folder=self.folder.clone();s.setup_complete=self.settings.setup_complete;
-        match settings::save(&s){Ok(())=>{self.settings=s;self.detail.clear();true},Err(e)=>{self.detail=format!("Could not save settings: {e}");false}}
-    }
-    fn finish(&mut self,kind:Kind,msg:String,ok:bool){
-        if kind==Kind::Media{self.status=if ok{"Download / diagnostic complete"}else{"Operation finished"}.into();self.detail=msg;self.progress=if ok{100.}else{0.};if !ok{self.details=true};return}
-        self.dependency_status=msg;self.dependency_progress=if ok{100.}else{0.};self.dependency_detail.clear();
-        let ready=self.ready();
-        if ready&&ok&&!self.settings.setup_complete {
-            self.settings.setup_complete=true;
-            if let Err(e)=settings::save(&self.settings){self.settings.setup_complete=false;self.dependency_status=format!("Setup verified but could not save completion: {e}");}
-            else{self.page=Page::Main;}
-        }
-        self.status=if ready{"Ready to download"}else{"Required dependencies need attention"}.into();
-        if !ready{self.detail="Open Settings > General > Manage dependencies.".into();}
 
-    }
-    fn tick(&mut self)->Task<Message>{
-        let mut events=Vec::new();let mut disconnected=false;let mut kind=None;
-        if let Some(w)=&self.worker{
-            kind=Some(w.kind);
-            for _ in 0..256{match w.rx.try_recv(){Ok(e)=>events.push(e),Err(mpsc::TryRecvError::Disconnected)=>{disconnected=true;break},Err(_)=>break}}
+// A single chevron shape, rasterized at 2x and rotated by 90 degrees.
+// Fixed optical bounds prevent the label shifting between states.
+fn chevron(dark: bool, expanded: bool) -> image::Handle {
+    let color = if dark { [235, 242, 241] } else { [25, 41, 43] };
+    let mut pixels = Vec::with_capacity(32 * 32 * 4);
+    for y in 0..32 {
+        for x in 0..32 {
+            let (x, y) = if expanded { (y, 31 - x) } else { (x, y) };
+            let x = x as f32 + 0.5;
+            let y = y as f32 + 0.5;
+            let distance = ((x - 11.0) - (10.0 - (y - 16.0).abs())).abs();
+            let alpha = if (6.0..=26.0).contains(&y) {
+                ((2.2 - distance) * 255.0).clamp(0.0, 255.0) as u8
+            } else {
+                0
+            };
+            pixels.extend([color[0], color[1], color[2], alpha]);
         }
-        for event in events{
-            let dep=kind!=Some(Kind::Media);
-            match event{
-                Event::Log(line)=>{let log=if dep{&mut self.dependency_log}else{&mut self.log};if log.len()==350{log.pop_front();}log.push_back(line);},
-                Event::Status(s)=>{if dep{self.dependency_status=s;self.dependency_progress=0.;self.dependency_detail.clear()}else{self.status=s;self.progress=0.;self.detail.clear()}},
-                Event::Progress(p,d)=>{if dep{self.dependency_progress=p;self.dependency_detail=d}else{self.status="Downloading…".into();self.progress=p;self.detail=d}},
-                Event::ToolState(rows)=>self.rows=rows,
-                Event::Finished(s,ok)=>{self.worker=None;if let Some(k)=kind{self.finish(k,s,ok)}}
+    }
+    image::Handle::from_rgba(32, 32, pixels)
+}
+
+impl App {
+    fn new(lock: Arc<std::fs::File>, settings: Settings) -> Self {
+        let mut a = Self::initial_state(lock, settings);
+        a.initial_scan_pending = true;
+        a
+    }
+    fn initial_state(lock: Arc<std::fs::File>, settings: Settings) -> Self {
+        Self {
+            _lock: lock,
+            folder: settings.folder.clone(),
+            draft: settings.clone(),
+            profiles: Vec::new(),
+            settings,
+            page: Page::Main,
+            fonts_ready: FONTS_READY.load(Ordering::Acquire),
+            startup: Instant::now(),
+            frame_at: Instant::now(),
+            main_id: window::Id::unique(),
+            dialog: None,
+            settings_error: String::new(),
+            links: String::new(),
+            check_link: String::new(),
+            content: CONTENT[0].into(),
+            format: VIDEO[0].into(),
+            quality: RESOLUTION[0].into(),
+            rows: dependencies::empty(),
+            initial_scan_pending: false,
+            worker: None,
+            pending_media: None,
+            details: false,
+            log: VecDeque::new(),
+            status: "Checking required tools…".into(),
+            detail: String::new(),
+            progress: 0.,
+            dependency_log: VecDeque::new(),
+            dependency_status: "Checking dependencies…".into(),
+            dependency_detail: String::new(),
+            dependency_progress: 0.,
+            close_after: None,
+            new_release: None,
+            release_status: String::new(),
+            system_dark: false,
+            #[cfg(target_os = "linux")]
+            theme_query_pending: false,
+            logo: image::Handle::from_bytes(LOGO),
+            chevrons: [
+                chevron(false, false),
+                chevron(false, true),
+                chevron(true, false),
+                chevron(true, true),
+            ],
+            window_size: MAIN_SIZE,
+            #[cfg(windows)]
+            frame: windows_frame::Frame::default(),
+            update_queue: VecDeque::new(),
+        }
+    }
+    fn dark(&self) -> bool {
+        match self.settings.theme.as_str() {
+            "Light" => false,
+            "Dark" => true,
+            _ => self.system_dark,
+        }
+    }
+    fn muted(&self) -> Color {
+        rgb(if self.dark() { 0xbecece } else { 0x455759 })
+    }
+    fn theme(&self) -> Theme {
+        let dark = self.dark();
+        Theme::custom(
+            "Linkdrop",
+            theme::Palette {
+                background: rgb(if dark { 0x161c1e } else { 0xf6f9f8 }),
+                text: rgb(if dark { 0xebf2f1 } else { 0x19292b }),
+                primary: rgb(if dark { 0x60d8c5 } else { 0x00645b }),
+                success: rgb(if dark { 0x60d8c5 } else { 0x00645b }),
+                warning: rgb(if dark { 0xe5bc72 } else { 0x805800 }),
+                danger: rgb(if dark { 0xff9f9f } else { 0xb42318 }),
+            },
+        )
+    }
+    fn subscription(&self) -> Subscription<Message> {
+        let mut subscriptions = vec![
+            iced::time::every(Duration::from_millis(if self.worker.is_some() {
+                80
+            } else {
+                500
+            }))
+            .map(|_| Message::Tick),
+            window::close_requests().map(Message::CloseRequested),
+            window::resize_events().map(|(id, size)| Message::WindowResized(id, size)),
+        ];
+        // Redraw the logo screen at a fixed ~30 fps rather than following
+        // the monitor: every redraw BitBlts the whole window on the CPU
+        // while the font thread parses, and the timer keeps ticking while
+        // the window is minimised, so the ready-flag check in fonts_tick
+        // always runs. Once the fonts are ready nothing keeps waking the
+        // app.
+        if !self.fonts_ready {
+            subscriptions
+                .push(iced::time::every(Duration::from_millis(33)).map(Message::FontsFrame));
+        }
+        #[cfg(not(target_os = "linux"))]
+        subscriptions.push(iced::system::theme_changes().map(Message::SystemTheme));
+        #[cfg(target_os = "linux")]
+        if self.settings.theme == "System" {
+            subscriptions
+                .push(iced::time::every(Duration::from_secs(5)).map(|_| Message::PollSystemTheme));
+        }
+        Subscription::batch(subscriptions)
+    }
+    /// Ask GitHub for a newer release on a worker thread, if the user allows it.
+    fn check_release(&mut self, at_startup: bool) -> Task<Message> {
+        if !self.settings.check_updates {
+            return Task::none();
+        }
+        self.release_status = "Checking for a newer version…".into();
+        let (tx, rx) = iced::futures::channel::oneshot::channel();
+        thread::spawn(move || {
+            if at_startup {
+                // Keep the network request out of the busy first seconds.
+                thread::sleep(Duration::from_secs(3));
+            }
+            let _ = tx.send(release_check::check(env!("CARGO_PKG_VERSION")));
+        });
+        Task::perform(
+            async move { rx.await.unwrap_or_else(|_| Err("Check stopped".into())) },
+            Message::ReleaseChecked,
+        )
+    }
+    fn initial_theme(&mut self) -> Task<Message> {
+        #[cfg(not(target_os = "linux"))]
+        {
+            iced::system::theme().map(Message::SystemTheme)
+        }
+        #[cfg(target_os = "linux")]
+        {
+            self.poll_linux_theme()
+        }
+    }
+    #[cfg(target_os = "linux")]
+    fn poll_linux_theme(&mut self) -> Task<Message> {
+        if self.settings.theme != "System" || self.theme_query_pending {
+            return Task::none();
+        }
+        self.theme_query_pending = true;
+        Task::perform(linux_theme::query(), Message::LinuxSystemTheme)
+    }
+    fn busy(&self) -> bool {
+        self.worker.is_some()
+    }
+    fn updating(&self) -> bool {
+        self.worker.as_ref().is_some_and(|w| w.kind == Kind::Update)
+    }
+    fn downloading(&self) -> bool {
+        self.pending_media.is_some()
+            || self
+                .worker
+                .as_ref()
+                .is_some_and(|w| matches!(w.kind, Kind::Media(_)))
+    }
+    fn ready(&self) -> bool {
+        dependencies::tools(&self.rows).is_some()
+    }
+    fn checking_required(&self) -> bool {
+        self.initial_scan_pending
+            || (self.worker.as_ref().is_some_and(|w| w.kind == Kind::Scan)
+                && self.rows.iter().take(2).any(|r| !r.checked))
+    }
+    fn can_start(&self) -> bool {
+        (self.ready() || self.checking_required()) && !self.downloading() && !self.updating()
+    }
+    fn launch(
+        &mut self,
+        kind: Kind,
+        run: impl FnOnce(engine::Sender, Arc<AtomicBool>) + Send + 'static,
+    ) {
+        if self.busy() {
+            return;
+        }
+        let (tx, rx) = mpsc::sync_channel(1024);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        self.worker = Some(Worker {
+            kind,
+            rx,
+            cancel,
+            started: Instant::now(),
+        });
+        thread::spawn(move || run(tx, flag));
+    }
+    fn scan(&mut self) {
+        if self.busy() {
+            return;
+        }
+        self.initial_scan_pending = false;
+        self.status = "Checking required tools…".into();
+        self.dependency_status = "Checking dependencies…".into();
+        self.dependency_progress = 0.;
+        self.dependency_detail.clear();
+        self.dependency_log.clear();
+        self.rows = dependencies::empty();
+        self.launch(Kind::Scan, dependencies::scan);
+    }
+    fn install_missing(&mut self, choice: Install) {
+        if self.busy() || dependencies::missing_install_indices(&self.rows, choice).is_empty() {
+            return;
+        }
+        self.dependency_status = "Installing missing dependencies…".into();
+        self.dependency_log.clear();
+        self.dependency_detail.clear();
+        self.dependency_progress = 0.;
+        self.launch(Kind::Update, move |tx, _| {
+            dependencies::install_missing(tx, choice)
+        });
+    }
+    fn available_updates(
+        &self,
+    ) -> impl Iterator<Item = (usize, linkdrop_core::package_updates::Package)> + '_ {
+        self.rows.iter().enumerate().filter_map(|(index, tool)| {
+            let package = tool.package.as_ref()?;
+            (tool.update == linkdrop_core::package_updates::Update::Available
+                && linkdrop_core::package_updates::upgrade_args(package).is_some())
+            .then(|| (index, package.clone()))
+        })
+    }
+    fn upgrade_dependencies(&mut self, only: Option<usize>) {
+        if self.busy() {
+            return;
+        }
+        self.update_queue = self
+            .available_updates()
+            .filter(|(index, _)| only.is_none_or(|i| i == *index))
+            .collect();
+        if self.update_queue.is_empty() {
+            return;
+        }
+        self.dependency_log.clear();
+        self.next_update();
+    }
+    fn next_update(&mut self) {
+        // Only update the specific packages selected at click time. The core
+        // rechecks ownership, the installation and available version each time.
+        if let Some((index, package)) = self.update_queue.pop_front() {
+            self.dependency_status = "Preparing package update…".into();
+            self.dependency_detail.clear();
+            self.dependency_progress = 0.;
+            self.launch(Kind::Update, move |tx, _| {
+                dependencies::upgrade(tx, index, package)
+            });
+        }
+    }
+    fn refresh_profiles(&mut self) {
+        self.profiles = browser_profiles::discover();
+        if self.draft.sign_in == "Use my browser" {
+            let selected = std::fs::canonicalize(&self.draft.credential_path).ok();
+            // Discover profiles without authorizing the first one implicitly.
+            let profile = self
+                .profiles
+                .iter()
+                .find(|p| selected.is_some() && std::fs::canonicalize(&p.path).ok() == selected);
+            if let Some(profile) = profile {
+                // Keep the readable original path, not a Win32 extended-length prefix.
+                self.draft.credential_path = profile.path.to_string_lossy().into_owned();
             }
         }
-        if disconnected&&self.worker.is_some(){self.worker=None;if let Some(k)=kind{self.finish(k,"Worker exited without a verified result.".into(),false)}}
-        if self.worker.is_none(){if let Some(id)=self.close_after.take(){return window::close(id)}}
-        Task::none()
     }
-    fn update(&mut self,m:Message)->Task<Message>{
-        match m{
-            Message::Tick=>return self.tick(),
-            Message::CloseRequested(id)=>{if self.busy(){self.close_after=Some(id);if self.updating(){self.dependency_detail="Linkdrop will close after the package manager finishes.".into();}else{self.cancel()}}else{return window::close(id)}},
-            Message::Links(s)=>self.links=s,Message::Paste=>return clipboard::read().map(Message::Pasted),
-            Message::Pasted(s)=>{if let Some(s)=s{self.links=s.trim().replace("\r\n",",").replace(['\r','\n'],",");}},
-            Message::Content(s)=>{self.content=s;self.format=self.formats()[0].into();self.quality=self.qualities()[0].into();},
-            Message::Format(s)=>{self.format=s;self.quality=self.qualities()[0].into();},Message::Quality(s)=>self.quality=s,
-            Message::Folder(s)=>self.folder=s,
-            Message::Browse=>return Task::perform(async{rfd::AsyncFileDialog::new().pick_folder().await.map(|p|p.path().to_owned())},Message::PickFolder),
-            Message::PickFolder(p)=>{if let Some(p)=p{self.folder=p.to_string_lossy().into_owned();}},
-            Message::Start=>self.start(Purpose::Download),Message::Cancel=>self.cancel(),Message::ToggleDetails=>self.details=!self.details,
-            Message::ShowSettings=>{if !self.downloading(){self.draft=self.settings.clone();self.tab=0;self.page=Page::Settings;self.detail.clear();}},
-            Message::Tab(i)=>{self.tab=i;self.detail.clear();},
-            Message::Theme(s)=>self.draft.theme=s,Message::SignIn(s)=>{if self.draft.sign_in!=s{self.draft.credential_path.clear();}self.draft.sign_in=s;},
-            Message::Credential(s)=>self.draft.credential_path=s,
-            Message::BrowseCredential=>{let folder=self.draft.sign_in=="Use my browser";return Task::perform(async move{let dialog=rfd::AsyncFileDialog::new();if folder{dialog.pick_folder().await.map(|p|p.path().to_owned())}else{dialog.add_filter("Cookie files",&["txt"]).pick_file().await.map(|p|p.path().to_owned())}},Message::PickCredential)},
-            Message::PickCredential(p)=>{if let Some(p)=p{self.draft.credential_path=p.to_string_lossy().into_owned()}},
-            Message::Client(s)=>self.draft.client=s,Message::Alternative(v)=>self.draft.alternative_clients=v,Message::Diagnostics(v)=>self.draft.diagnostics=v,
-            Message::VideoCodec(s)=>self.draft.video_codec=s,Message::AudioCodec(s)=>self.draft.audio_codec=s,
-            Message::Save=>{if self.save_draft(){self.page=Page::Main;}},
-            Message::Back=>{if self.page==Page::Dependencies{if self.settings.setup_complete&&!self.busy(){self.page=Page::Settings;}}else{self.page=Page::Main;self.detail.clear();}},
-            Message::Inspect=>{if self.save_draft(){self.start(Purpose::Inspect);}},Message::Test=>{if self.save_draft(){self.start(Purpose::TestSignIn);}},
-            Message::Dependencies=>{self.page=Page::Dependencies;self.scan()},
-            Message::Check=>self.scan(),
-            Message::UpgradeDependency(index)=>self.upgrade_dependency(index),
-            Message::DependencyLink(url)=>{if let Err(e)=open::that(url){self.dependency_detail=format!("Could not open GitHub: {e}");}},
-            Message::ReleasePage=>{if let Err(e)=open::that(RELEASES){self.detail=format!("Could not open GitHub: {e}");}}
+    fn auth(&self) -> Option<Auth> {
+        if self.settings.credential_path.is_empty() {
+            return None;
         }
-        Task::none()
+        let path = PathBuf::from(&self.settings.credential_path);
+        match self.settings.sign_in.as_str() {
+            "Use an exported cookie file" => Some(Auth::CookieFile(path)),
+            "Use my browser" => Some(Auth::FirefoxProfile(path)),
+            _ => None,
+        }
     }
-    fn view(&self)->Element<'_,Message>{
-        let body=match self.page{Page::Main=>self.main_page(),Page::Settings=>self.settings_page(),Page::Dependencies=>self.dependency_page()};
-        // Same centered width cap and compact form as the Windows reference.
-        container(scrollable(container(body).padding([22,26]).width(Length::Fill).max_width(880)).width(Length::Fill)).width(Length::Fill).height(Length::Fill).align_x(Horizontal::Center).into()
+    fn media(&self) -> Media {
+        let content = match self.content.as_str() {
+            "Video only" => Content::VideoOnly,
+            "Audio only" => Content::AudioOnly,
+            _ => Content::VideoAudio,
+        };
+        let format = match self.format.as_str() {
+            "MKV" => Format::Mkv,
+            "MP3" => Format::Mp3,
+            "M4A" => Format::M4a,
+            "Opus" => Format::Opus,
+            "FLAC" => Format::Flac,
+            "WAV" => Format::Wav,
+            "Original audio" => Format::Original,
+            _ => Format::Mp4,
+        };
+        let number = self
+            .quality
+            .split_whitespace()
+            .next()
+            .unwrap_or("")
+            .trim_end_matches('p')
+            .parse::<u16>()
+            .ok();
+        Media {
+            content,
+            format,
+            resolution: if content == Content::AudioOnly {
+                None
+            } else {
+                number
+            },
+            bitrate: if content == Content::AudioOnly {
+                number
+            } else {
+                None
+            },
+            video_codec: match self.settings.video_codec.as_str() {
+                "H.264 / AVC (widely compatible)" => VideoCodec::Avc,
+                "VP9" => VideoCodec::Vp9,
+                "AV1" => VideoCodec::Av1,
+                _ => VideoCodec::Auto,
+            },
+            audio_codec: match self.settings.audio_codec.as_str() {
+                "AAC" => AudioCodec::Aac,
+                "Opus" => AudioCodec::Opus,
+                _ => AudioCodec::Auto,
+            },
+        }
     }
-    fn main_page(&self)->Element<'_,Message>{
-        let busy=self.downloading();let ready=self.ready()&&!self.busy();
-        let gear=if self.dark(){"#ebf2f1"}else{"#19292b"};
-        let svg_src=format!(r##"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="{gear}" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.2l2 .4.7 2.4 2 .9 2.2-1.1 1.4 1.5-1.1 2.2.9 2 2.4.7v2l-2.4.7-.9 2 1.1 2.2-1.4 1.4-2.2-1.1-2 .9-.7 2.4h-2l-.7-2.4-2-.9-2.2 1.1-1.4-1.4 1.1-2.2-.9-2-2.4-.7v-2l2.4-.7.9-2-1.1-2.2 1.4-1.5 2.2 1.1 2-.9.7-2.4z"/><circle cx="12" cy="12.8" r="3.1"/></svg>"##);
-        let icon=svg(svg::Handle::from_memory(svg_src.into_bytes())).width(20).height(20);
-        let gear_btn=button(icon).padding(7).style(button::secondary);
-        let gear_btn=if busy{gear_btn}else{gear_btn.on_press(Message::ShowSettings)};
-        let title=row![image(self.logo.clone()).width(46).height(46),text("Linkdrop").size(30),horizontal_space(),gear_btn].spacing(12).align_y(iced::Alignment::Center);
-        let mut url=text_input("Paste video links",&self.links).padding(8);let mut folder=text_input("Select a folder",&self.folder).padding(8);
-        if !busy{url=url.on_input(Message::Links);if ready{url=url.on_submit(Message::Start)}folder=folder.on_input(Message::Folder)}
-        let fields=row![
-            field("Content",selector(CONTENT,&self.content,Message::Content)),
-            field("Format",selector(self.formats(),&self.format,Message::Format)),
-            field(if self.content=="Audio only"{"Encoding quality"}else{"Maximum resolution"},selector(self.qualities(),&self.quality,Message::Quality))
-        ].spacing(12);
-        // Freeze format changes while downloading by rendering the selected values.
-        let fields:Element<'_,Message>=if busy{row![field("Content",text(&self.content).into()),field("Format",text(&self.format).into()),field("Quality",text(&self.quality).into())].spacing(12).into()}else{fields.into()};
-        let mut layout=column![title,text("Save video or audio from supported websites. YouTube sign-in is optional.").size(13).color(self.muted()),
-            text("Video links (separate with commas)").size(15),
-            row![url,fixed_action("Paste",(!busy).then_some(Message::Paste),false,86.)].spacing(10),
-            text("Download settings").size(15),fields,
-            text("Save to").size(15),row![folder,fixed_action("Browse…",(!busy).then_some(Message::Browse),false,106.)].spacing(10),
-            button(text(if self.details{"⌄  Download details"}else{"›  Download details"}).size(14)).on_press(Message::ToggleDetails).style(button::text).padding([6,0])
-        ].spacing(10);
-        if self.details{layout=layout.push(container(scrollable(text(self.log.iter().cloned().collect::<Vec<_>>().join("\n")).size(12)).height(190)).padding(8).style(container::rounded_box));}
-        let progress=progress_bar(0.0..=100.0,self.progress).height(8);
-        layout=layout.push(text(&self.status).size(15)).push(row![progress,fixed_action("Cancel",busy.then_some(Message::Cancel),false,98.),fixed_action("Download",ready.then_some(Message::Start),true,140.)].spacing(12).align_y(iced::Alignment::Center));
-        if !self.detail.is_empty(){layout=layout.push(text(&self.detail).size(13).color(self.muted()));}
-        layout.into()
-    }
-    fn settings_page(&self)->Element<'_,Message>{
-        let muted=self.muted();let mut content=Column::new().spacing(10);
-        match self.tab{
-            0=>{
-                let dep_status:String=if self.busy(){"Checking dependencies…".into()}else if !self.ready(){"Required dependencies need attention".into()}else{"Required executables verified".into()};
-                content=content.push(setting_row("Appearance","Choose the colour theme.",selector(THEME,&self.draft.theme,Message::Theme),muted));
-                content=content.push(setting_row("Dependencies",&dep_status,action("Manage dependencies…",(!self.busy()).then_some(Message::Dependencies),false),muted));
-                content=content.push(setting_row("Linkdrop updates",&format!("{VERSION} — Rust {} preview",if cfg!(windows){"Windows"}else if cfg!(target_os="linux"){"Linux"}else{"macOS"}),action("View GitHub releases…",Some(Message::ReleasePage),false),muted));
+    fn qualities(&self) -> &'static [&'static str] {
+        if self.content == "Audio only" {
+            if ["Original audio", "FLAC", "WAV"].contains(&self.format.as_str()) {
+                &["Source quality"]
+            } else {
+                BITRATE
             }
-            1=>{
-                content=content.push(text("Linkdrop tries every download anonymously first. Save a sign-in method only for direct YouTube videos that require your account.").size(14));
-                content=content.push(setting_row("Sign-in method","Optional and explicitly authorized.",selector(SIGNIN,&self.draft.sign_in,Message::SignIn),muted));
-                if self.draft.sign_in!="No sign-in fallback"{
-                    content=content.push(text(if self.draft.sign_in=="Use my browser"{"Firefox / LibreWolf profile containing cookies.sqlite"}else{"Exported YouTube Netscape cookie file"}).size(14));
-                    content=content.push(row![text_input("Select a private file or profile",&self.draft.credential_path).on_input(Message::Credential).padding(8),fixed_action("Browse…",Some(Message::BrowseCredential),false,105.)].spacing(10));
-                    content=content.push(text("Saving authorizes future direct YouTube retries with this method. Do not share cookie files or use another person's browser profile.").size(13).color(muted));
-                    content=content.push(fixed_action("Save and test connection",(!self.busy()&&self.ready()).then_some(Message::Test),false,235.));
+        } else {
+            RESOLUTION
+        }
+    }
+    fn formats(&self) -> &'static [&'static str] {
+        if self.content == "Audio only" {
+            AUDIO
+        } else {
+            VIDEO
+        }
+    }
+    fn valid_sign_in_path(&self) -> bool {
+        let path = PathBuf::from(&self.draft.credential_path);
+        match self.draft.sign_in.as_str() {
+            "No sign-in fallback" => true,
+            "Use my browser" => path.is_absolute() && path.join("cookies.sqlite").is_file(),
+            "Use an exported cookie file" => path.is_absolute() && path.is_file(),
+            _ => false,
+        }
+    }
+
+    fn diagnostic_problem(&self, purpose: Purpose) -> Option<&'static str> {
+        if self.updating() || self.downloading() {
+            return Some("Wait for the current operation to finish.");
+        }
+        if self.busy() && !self.rows[0].checked {
+            return Some("Checking local tools…");
+        }
+        if dependencies::tools_for(&self.rows, purpose).is_none() {
+            return Some("Check yt-dlp on the Dependencies tab.");
+        }
+        if purpose == Purpose::TestSignIn
+            && (self.draft.sign_in == "No sign-in fallback"
+                || self.draft.credential_path.trim().is_empty())
+        {
+            return Some("Choose a browser profile or cookie file first.");
+        }
+        check_link_problem(&self.check_link, purpose)
+    }
+
+    fn start(&mut self, purpose: Purpose) {
+        if self.downloading() || self.updating() {
+            return;
+        }
+        let input = if purpose == Purpose::Download {
+            &self.links
+        } else {
+            &self.check_link
+        };
+        let batch = match Batch::from_input(input) {
+            Ok(b) => b,
+            Err(e) => {
+                self.status = "Invalid video links".into();
+                self.detail = format!("{e:?} — use HTTP or HTTPS links.");
+                return;
+            }
+        };
+        let media = if purpose == Purpose::Download {
+            self.media()
+        } else {
+            Media::default()
+        };
+        if let Err(e) = media.validate() {
+            self.status = "Invalid download settings".into();
+            self.detail = e;
+            return;
+        }
+        if purpose == Purpose::Download && self.checking_required() {
+            self.pending_media = Some(purpose);
+            self.status = "Waiting for required tools before downloading…".into();
+            self.detail.clear();
+            return;
+        }
+        let Some(tools) = dependencies::tools_for(&self.rows, purpose) else {
+            self.status = self.tool_summary();
+            return;
+        };
+        if let Some(worker) = &self.worker {
+            // Interrupt only the optional part of the scan, never the required probes.
+            self.pending_media = Some(purpose);
+            self.status = "Preparing…".into();
+            self.detail.clear();
+            worker.cancel.store(true, Ordering::Release);
+            return;
+        }
+        let client = match self.settings.client.as_str() {
+            "Android VR" => "android_vr",
+            "Embedded web" => "web_embedded",
+            "Mobile web" => "mweb",
+            "Web" => "web",
+            "TV" => "tv",
+            "iOS" => "ios",
+            "Android" => "android",
+            _ => "default",
+        }
+        .into();
+        let request = Request {
+            batch,
+            target: PathBuf::from(&self.folder),
+            media,
+            tools,
+            auth: if purpose == Purpose::Inspect {
+                None
+            } else {
+                self.auth()
+            },
+            alternative_clients: self.settings.alternative_clients,
+            diagnostics: self.settings.diagnostics,
+            client,
+            purpose,
+        };
+        self.log.clear();
+        self.detail.clear();
+        self.progress = 0.;
+        self.page = Page::Main;
+        self.details |= purpose != Purpose::Download;
+        self.status = "Connecting…".into();
+        if purpose == Purpose::Download {
+            self.settings.folder = self.folder.clone();
+            if let Err(e) = settings::save(&self.settings) {
+                self.detail = format!("Could not save folder: {e}");
+            }
+        }
+        self.launch(Kind::Media(purpose), move |tx, flag| {
+            engine::run_batch(request, tx, flag)
+        });
+    }
+    fn cancel(&mut self) {
+        if self.pending_media.take().is_some() {
+            self.status = "Download cancelled".into();
+            return;
+        }
+        if self.updating() {
+            return;
+        }
+        if let Some(w) = &self.worker {
+            w.cancel.store(true, Ordering::Release);
+            if matches!(w.kind, Kind::Media(_)) {
+                self.status = "Cancelling…".into()
+            } else {
+                self.dependency_status = "Cancelling…".into()
+            }
+        }
+    }
+    fn save_draft(&mut self) -> bool {
+        if self.draft.sign_in == "No sign-in fallback" {
+            self.draft.credential_path.clear()
+        }
+        let changed = self.draft.sign_in != self.settings.sign_in
+            || self.draft.credential_path != self.settings.credential_path;
+        if changed && !self.valid_sign_in_path() {
+            self.settings_error = "Select a valid cookie file or browser profile.".into();
+            return false;
+        }
+        let mut s = self.draft.clone();
+        s.folder = self.folder.clone();
+        s.setup_complete = self.settings.setup_complete;
+        match settings::save(&s) {
+            Ok(()) => {
+                self.settings = s;
+                self.settings_error.clear();
+                true
+            }
+            Err(e) => {
+                self.settings_error = format!("Could not save settings: {e}");
+                false
+            }
+        }
+    }
+    fn finish(&mut self, kind: Kind, msg: String, ok: bool) {
+        if let Kind::Media(purpose) = kind {
+            self.status = match (purpose, ok) {
+                (Purpose::Download, true) => "Download complete",
+                (Purpose::Download, false) if msg.starts_with("Cancelled") => "Download cancelled",
+                (Purpose::Download, false) => "Download incomplete",
+                (Purpose::Inspect, true) => "Available formats are in Download details",
+                (Purpose::TestSignIn, true) => "Video access test passed",
+                (_, false) => "Check unsuccessful",
+            }
+            .into();
+            self.detail = msg;
+            self.progress = if ok { 100. } else { 0. };
+            if !ok {
+                self.details = true
+            };
+            return;
+        }
+        self.dependency_status = msg;
+        self.dependency_progress = if ok { 100. } else { 0. };
+        self.dependency_detail.clear();
+        let ready = self.ready();
+        if kind == Kind::Update {
+            if ok && self.close_after.is_none() && !self.update_queue.is_empty() {
+                self.next_update();
+                return;
+            }
+            self.update_queue.clear();
+        }
+        // Installation is always an explicit action in Settings. A failed
+        // probe must never trigger a download later when the tools change.
+        if kind == Kind::Scan && !ready && self.pending_media == Some(Purpose::Download) {
+            self.pending_media = None;
+        }
+        // Cancelling optional probes for a download does not invalidate
+        // the required tools. Neither does a failed optional install.
+        if ready && !self.settings.setup_complete {
+            self.settings.setup_complete = true;
+            if let Err(e) = settings::save(&self.settings) {
+                self.settings.setup_complete = false;
+                self.dependency_status =
+                    format!("Setup verified but could not save completion: {e}");
+            }
+        }
+        if !ready || self.detail.is_empty() {
+            self.status = self.tool_summary();
+        }
+    }
+
+    fn tool_summary(&self) -> String {
+        if self.ready() {
+            return "Ready to download".into();
+        }
+        let missing: Vec<_> = self
+            .rows
+            .iter()
+            .take(2)
+            .filter(|row| !row.usable)
+            .map(|row| row.name)
+            .collect();
+        format!("Check {}", missing.join(" and "))
+    }
+
+    fn tick(&mut self) -> Task<Message> {
+        let mut events = Vec::new();
+        let mut disconnected = false;
+        let mut kind = None;
+        if let Some(w) = &self.worker {
+            kind = Some(w.kind);
+            for _ in 0..256 {
+                match w.rx.try_recv() {
+                    Ok(e) => events.push(e),
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        disconnected = true;
+                        break;
+                    }
+                    Err(_) => break,
                 }
             }
-            _=>{
-                content=content.push(text("Leave these settings unchanged unless troubleshooting a failed download.").size(14));
-                content=content.push(setting_row("Player client","YouTube extraction only.",selector(CLIENTS,&self.draft.client,Message::Client),muted));
-                content=content.push(checkbox("Retry with alternative clients",self.draft.alternative_clients).on_toggle(Message::Alternative));
-                content=content.push(checkbox("Detailed diagnostics (anonymous attempts only)",self.draft.diagnostics).on_toggle(Message::Diagnostics));
-                content=content.push(setting_row("Video codec","Source codec preference.",selector(VC,&self.draft.video_codec,Message::VideoCodec),muted));
-                content=content.push(setting_row("Audio codec","Source codec preference.",selector(AC,&self.draft.audio_codec,Message::AudioCodec),muted));
-                content=content.push(text("Choose MKV for VP9 / Opus video. Original audio avoids conversion.").size(13).color(muted));
-                content=content.push(fixed_action("Inspect available formats",(!self.busy()&&self.ready()).then_some(Message::Inspect),false,235.));
+        }
+        let mut finished = false;
+        for event in events {
+            let dep = !matches!(kind, Some(Kind::Media(_)));
+            match event {
+                Event::Log(line) => {
+                    let log = if dep {
+                        &mut self.dependency_log
+                    } else {
+                        &mut self.log
+                    };
+                    if log.len() == 350 {
+                        log.pop_front();
+                    }
+                    log.push_back(line);
+                }
+                Event::Status(s) => {
+                    if dep {
+                        self.dependency_status = s;
+                        self.dependency_progress = 0.;
+                        self.dependency_detail.clear()
+                    } else {
+                        self.status = s;
+                        self.progress = 0.;
+                        self.detail.clear()
+                    }
+                }
+                Event::Progress(p, d) => {
+                    if dep {
+                        self.dependency_progress = p;
+                        self.dependency_detail = d
+                    } else {
+                        self.status = "Downloading…".into();
+                        self.progress = p;
+                        self.detail = d
+                    }
+                }
+                Event::ToolState(rows) => {
+                    self.rows = rows;
+                    if kind == Some(Kind::Scan) && !self.checking_required() {
+                        if self.pending_media == Some(Purpose::Download) {
+                            if self.ready() {
+                                if let Some(w) = &self.worker {
+                                    w.cancel.store(true, Ordering::Release);
+                                }
+                            } else {
+                                self.pending_media = None;
+                            }
+                        }
+                        if self.pending_media.is_none() && self.detail.is_empty() {
+                            self.status = self.tool_summary();
+                        }
+                    }
+                }
+                Event::Finished(s, ok) => {
+                    finished = true;
+                    self.worker = None;
+                    if let Some(k) = kind {
+                        self.finish(k, s, ok)
+                    }
+                }
             }
         }
-        let tabs=row![fixed_action("General",Some(Message::Tab(0)),self.tab==0,125.),fixed_action("YouTube sign-in",Some(Message::Tab(1)),self.tab==1,155.),fixed_action("Advanced",Some(Message::Tab(2)),self.tab==2,125.)].spacing(8);
-        let mut page=column![text("Settings").size(25),tabs,content].spacing(15);
-        if !self.detail.is_empty(){page=page.push(text(&self.detail).color(muted).size(13))}
-        page.push(row![horizontal_space(),fixed_action("Cancel",Some(Message::Back),false,100.),fixed_action("Save",Some(Message::Save),true,130.)].spacing(10)).into()
+        if disconnected && !finished {
+            self.worker = None;
+            if let Some(k) = kind {
+                if k == Kind::Update {
+                    self.rows = dependencies::empty();
+                }
+                self.finish(k,"Worker exited without a verified result. Restart Linkdrop before retrying an update.".into(),false)
+            }
+        }
+        if self.worker.is_none() {
+            if self.close_after.take().is_some() {
+                self.pending_media = None;
+                return iced::exit();
+            }
+            if let Some(purpose) = self.pending_media.take() {
+                self.start(purpose);
+            }
+        }
+        Task::none()
     }
-    fn dependency_page(&self)->Element<'_,Message>{
-        let mut rows=Column::new().spacing(12);
-        for (index,t) in self.rows.iter().enumerate(){
-            let url=match t.id{
-                "yt-dlp"=>"https://github.com/yt-dlp/yt-dlp",
-                "ffmpeg"=>"https://github.com/FFmpeg/FFmpeg",
-                "deno"=>"https://github.com/denoland/deno",
-                _=>continue,
-            };
-            let status_color=if t.usable{rgb(if self.dark(){0x60d8c5}else{0x00645b})}else{self.muted()};
-            let info=column![
-                row![text(t.name).size(16),text(&t.version).size(12).color(self.muted())].spacing(8).align_y(iced::Alignment::Center),
-                text(&t.status).size(13).color(status_color)
-            ].spacing(3).width(Length::Fill);
-            let mut controls=row![];
-            if t.package.is_some(){
-                controls=controls.push(fixed_action("Update",(!self.busy()).then_some(Message::UpgradeDependency(index)),false,90.));
-            }
-            controls=controls.push(fixed_action("GitHub ↗",Some(Message::DependencyLink(url)),false,110.));
-            rows=rows.push(row![info,controls.spacing(8)].spacing(16).align_y(iced::Alignment::Center));
+    fn close_settings(&mut self) -> Task<Message> {
+        self.page = Page::Main;
+        self.settings_error.clear();
+        let Some(id) = self.dialog.take() else {
+            return Task::none();
+        };
+        window::close(id).chain(window::gain_focus(self.main_id))
+    }
+    fn show_settings(&mut self, page: Page) -> Task<Message> {
+        if self.downloading() {
+            return Task::none();
         }
-        let elapsed=self.worker.as_ref().map(|w|w.started.elapsed().as_secs());
-        let stats=match elapsed{Some(v)=>format!("{}{}Elapsed {:02}:{:02}",self.dependency_detail,if self.dependency_detail.is_empty(){""}else{" · "},v/60,v%60),None=>self.dependency_detail.clone()};
-        let first=!self.settings.setup_complete;
-        let instructions=if cfg!(windows){"WinGet packages can be updated here when ownership is verified."}else{"Homebrew packages can be updated here when ownership is verified."};
-        let mut page=column![text(if first{"Dependency setup"}else{"Manage dependencies"}).size(25),
-            text("Linkdrop reuses installed yt-dlp, FFmpeg (including FFprobe) and Deno. Install missing tools yourself. Other installations are updated manually.").size(13).color(self.muted()),
-            text(instructions).size(13).color(self.muted()),rows,
-            text("Dependency details").size(15),container(scrollable(text(self.dependency_log.iter().cloned().collect::<Vec<_>>().join("\n")).size(12)).height(150)).padding(8).style(container::rounded_box),
-            text(&self.dependency_status).size(15),progress_bar(0.0..=100.0,self.dependency_progress).height(8)].spacing(12);
-        if !stats.is_empty(){page=page.push(text(stats).size(13).color(self.muted()));}
-        page.push(row![fixed_action("Check again",(!self.busy()).then_some(Message::Check),true,116.),horizontal_space(),fixed_action(if self.updating(){"Updating…"}else if self.busy(){"Cancel"}else{"Back"},if self.updating(){None}else if self.busy(){Some(Message::Cancel)}else{(!first).then_some(Message::Back)},false,100.)].spacing(8)).into()
+        self.settings_error.clear();
+        let open = if self.dialog.is_none() {
+            self.draft = self.settings.clone();
+            self.check_link = self
+                .links
+                .split([',', '\n', '\r'])
+                .map(str::trim)
+                .find(|s| !s.is_empty())
+                .unwrap_or_default()
+                .into();
+            let (id, task) = window::open(window::Settings {
+                size: SETTINGS_SIZE,
+                visible: !cfg!(windows),
+                min_size: Some(Size::new(670., 400.)),
+                position: window::Position::Centered,
+                decorations: false,
+                minimizable: false,
+                resizable: !cfg!(windows),
+                icon: Some(window_icon()),
+                exit_on_close_request: false,
+                #[cfg(windows)]
+                platform_specific: window::settings::PlatformSpecific {
+                    skip_taskbar: true,
+                    undecorated_shadow: false,
+                    ..Default::default()
+                },
+                ..Default::default()
+            });
+            self.dialog = Some(id);
+            task.map(Message::WindowOpened)
+        } else {
+            Task::none()
+        };
+        self.page = page;
+        if page == Page::Preferences && self.draft.sign_in == "Use my browser" {
+            self.refresh_profiles();
+        }
+        Task::batch([
+            open,
+            iced::widget::operation::snap_to(
+                "settings-body",
+                iced::widget::scrollable::RelativeOffset::START,
+            ),
+        ])
+    }
+    /// Records a redraw while the fonts load; `loaded` ends the logo
+    /// screen, so completion never depends on the boot signal alone.
+    fn fonts_tick(&mut self, at: Instant, loaded: bool) {
+        self.frame_at = at;
+        if loaded {
+            self.fonts_ready = true;
+        }
+    }
+    fn update(&mut self, m: Message) -> Task<Message> {
+        match m {
+            Message::Tick => return self.tick(),
+            Message::FontsFrame(at) => self.fonts_tick(at, FONTS_READY.load(Ordering::Acquire)),
+            Message::FontsReady => self.fonts_ready = true,
+            Message::Start
+            | Message::Paste
+            | Message::Browse
+            | Message::ToggleDetails
+            | Message::Links(_)
+            | Message::Folder(_)
+            | Message::Content(_)
+            | Message::Format(_)
+            | Message::Quality(_)
+                if self.dialog.is_some() =>
+            {
+                return window::gain_focus(self.dialog.expect("settings open"));
+            }
+            #[cfg(not(target_os = "linux"))]
+            Message::SystemTheme(mode) => self.system_dark = matches!(mode, theme::Mode::Dark),
+            #[cfg(target_os = "linux")]
+            Message::PollSystemTheme => return self.poll_linux_theme(),
+            #[cfg(target_os = "linux")]
+            Message::LinuxSystemTheme(value) => {
+                self.theme_query_pending = false;
+                if let Some(dark) = value {
+                    self.system_dark = dark;
+                }
+            }
+            Message::WindowOpened(id) => {
+                #[cfg(windows)]
+                if Some(id) == self.dialog {
+                    return self.frame.attach_dialog(id).map(Message::Frame);
+                } else if id == self.main_id {
+                    return self
+                        .frame
+                        .update(windows_frame::Action::Opened(id))
+                        .map(Message::Frame);
+                }
+                #[cfg(not(windows))]
+                if id == self.main_id {
+                    self.scan();
+                }
+            }
+            Message::DragSettings => {
+                if let Some(id) = self.dialog {
+                    return window::drag(id);
+                }
+            }
+            Message::CloseRequested(id) if Some(id) == self.dialog => {
+                if !self.updating() {
+                    return self.close_settings();
+                }
+                self.page = Page::Dependencies;
+            }
+            Message::CloseRequested(id) if id == self.main_id => {
+                if self.busy() {
+                    self.close_after = Some(id);
+                    if self.updating() {
+                        self.dependency_detail =
+                            "Linkdrop will close after the package manager finishes.".into();
+                    } else {
+                        self.cancel();
+                        if let Some(w) = &self.worker {
+                            w.cancel.store(true, Ordering::Release);
+                        }
+                    }
+                } else {
+                    return iced::exit();
+                }
+            }
+            Message::Links(_)
+            | Message::Pasted(_)
+            | Message::PickFolder(_)
+            | Message::Folder(_)
+            | Message::Content(_)
+            | Message::Format(_)
+            | Message::Quality(_)
+                if self.downloading() => {}
+            Message::Links(s) => self.links = s,
+            Message::Paste => return clipboard::read().map(Message::Pasted),
+            Message::Pasted(s) => {
+                if let Some(s) = s {
+                    self.links = s.trim().replace("\r\n", ",").replace(['\r', '\n'], ",");
+                }
+            }
+            Message::Content(s) => {
+                self.content = s;
+                self.format = self.formats()[0].into();
+                self.quality = self.qualities()[0].into();
+            }
+            Message::Format(s) => {
+                self.format = s;
+                self.quality = self.qualities()[0].into();
+            }
+            Message::Quality(s) => self.quality = s,
+            Message::Folder(s) => self.folder = s,
+            Message::Browse => {
+                return Task::perform(
+                    async {
+                        rfd::AsyncFileDialog::new()
+                            .pick_folder()
+                            .await
+                            .map(|p| p.path().to_owned())
+                    },
+                    Message::PickFolder,
+                )
+            }
+            Message::PickFolder(p) => {
+                if let Some(p) = p {
+                    self.folder = p.to_string_lossy().into_owned();
+                }
+            }
+            Message::Start => self.start(Purpose::Download),
+            Message::Cancel => self.cancel(),
+            #[cfg(windows)]
+            Message::Frame(action) => {
+                let ready = matches!(action, windows_frame::Action::Attached(_, _));
+                let task = self.frame.update(action).map(Message::Frame);
+                // Give the window priority over starting external tools on first launch.
+                return if ready {
+                    task.chain(Task::done(Message::Check))
+                } else {
+                    task
+                };
+            }
+            Message::CloseRequested(_) => {}
+            Message::WindowResized(id, size) => {
+                if id != self.main_id {
+                    return Task::none();
+                }
+                self.window_size = size;
+                #[cfg(windows)]
+                if let Some(id) = self.frame.id {
+                    return window::is_maximized(id)
+                        .map(|state| Message::Frame(windows_frame::Action::Maximized(state)));
+                }
+            }
+            Message::ToggleDetails => self.details = !self.details,
+            Message::ShowSettings(page) => return self.show_settings(page),
+            Message::Theme(s) => self.draft.theme = s,
+            Message::SignIn(s) => {
+                if self.draft.sign_in != s {
+                    self.draft.credential_path.clear();
+                }
+                self.draft.sign_in = s;
+                if self.draft.sign_in == "Use my browser" {
+                    self.refresh_profiles();
+                }
+            }
+            Message::RefreshProfiles => self.refresh_profiles(),
+            Message::SelectProfile(profile) => {
+                self.draft.credential_path = profile.path.to_string_lossy().into_owned();
+            }
+            Message::Credential(s) => self.draft.credential_path = s,
+            Message::BrowseCredential => {
+                let folder = self.draft.sign_in == "Use my browser";
+                return Task::perform(
+                    async move {
+                        let dialog = rfd::AsyncFileDialog::new();
+                        if folder {
+                            dialog.pick_folder().await.map(|p| p.path().to_owned())
+                        } else {
+                            dialog
+                                .add_filter("Cookie files", &["txt"])
+                                .pick_file()
+                                .await
+                                .map(|p| p.path().to_owned())
+                        }
+                    },
+                    Message::PickCredential,
+                );
+            }
+            Message::PickCredential(p) => {
+                if let Some(p) = p {
+                    self.draft.credential_path = p.to_string_lossy().into_owned()
+                }
+            }
+            Message::Client(s) => self.draft.client = s,
+            Message::Alternative(v) => self.draft.alternative_clients = v,
+            Message::Diagnostics(v) => self.draft.diagnostics = v,
+            Message::VideoCodec(s) => self.draft.video_codec = s,
+            Message::AudioCodec(s) => self.draft.audio_codec = s,
+            Message::Save => {
+                let enabled = self.draft.check_updates && !self.settings.check_updates;
+                if !self.updating() && self.save_draft() {
+                    let close = self.close_settings();
+                    return if enabled {
+                        Task::batch([close, self.check_release(false)])
+                    } else {
+                        close
+                    };
+                }
+            }
+            Message::Back => {
+                if !self.updating() {
+                    return self.close_settings();
+                }
+                self.page = Page::Dependencies;
+            }
+            Message::CheckLink(value) => {
+                self.check_link = value;
+                self.settings_error.clear();
+            }
+            Message::Diagnostic(purpose) => {
+                if purpose == Purpose::TestSignIn && !self.valid_sign_in_path() {
+                    self.settings_error = "Select a valid cookie file or browser profile.".into();
+                    return Task::none();
+                }
+                if self.diagnostic_problem(purpose).is_none() && self.save_draft() {
+                    let close = self.close_settings();
+                    self.start(purpose);
+                    return close;
+                }
+            }
+            Message::Check => self.scan(),
+            Message::InstallMissing(choice) => self.install_missing(choice),
+            Message::UpgradeDependency(index) => self.upgrade_dependencies(Some(index)),
+            Message::UpdateAll => self.upgrade_dependencies(None),
+            Message::DependencyLink(url) => {
+                if let Err(e) = open::that(url) {
+                    self.dependency_detail = format!("Could not open GitHub: {e}");
+                }
+            }
+            Message::ReleasePage => {
+                if let Err(e) = open::that(RELEASES) {
+                    self.settings_error = format!("Could not open GitHub: {e}");
+                }
+            }
+            Message::CheckForUpdates(v) => self.draft.check_updates = v,
+            Message::ReleaseChecked(result) => {
+                (self.new_release, self.release_status) = match result {
+                    Ok(Some(release)) => {
+                        let status = format!("Linkdrop {} is available.", release.version);
+                        (Some(release), status)
+                    }
+                    Ok(None) => (None, "You have the newest version.".into()),
+                    Err(e) => (None, format!("Could not check for a newer version: {e}.")),
+                };
+            }
+            Message::OpenNewRelease => {
+                if let Some(release) = &self.new_release {
+                    if let Err(e) = open::that(&release.url) {
+                        self.detail = format!("Could not open GitHub: {e}");
+                    }
+                }
+            }
+        }
+        Task::none()
     }
 }
-fn main()->iced::Result {
-    let lock=match settings::instance_lock(){Ok(f)=>f,Err(_)=>{let _=rfd::MessageDialog::new().set_title("Linkdrop").set_description("Linkdrop is already running, or its settings directory is unavailable.").show();return Ok(())}};
-    iced::application(concat!("Linkdrop ", env!("CARGO_PKG_VERSION")),App::update,App::view)
-        .theme(App::theme).subscription(App::subscription)
-        .window(window::Settings{size:Size::new(840.,540.),min_size:Some(Size::new(700.,480.)),exit_on_close_request:false,..Default::default()})
-        .run_with(move||(App::new(lock),Task::none()))
+
+fn check_link_problem(input: &str, purpose: Purpose) -> Option<&'static str> {
+    let batch = Batch::from_input(input).ok();
+    let link = batch
+        .as_ref()
+        .filter(|batch| batch.total() == 1)
+        .and_then(Batch::current);
+    if purpose == Purpose::TestSignIn && !link.is_some_and(linkdrop_core::is_direct_youtube) {
+        Some("Enter one direct YouTube video link to test access.")
+    } else if link.is_none() {
+        Some("Enter one video link to see available formats.")
+    } else {
+        None
+    }
+}
+
+#[test]
+fn checks_require_one_link_and_keep_sign_in_scoped() {
+    let youtube = "https://youtu.be/dQw4w9WgXcQ";
+    let other = "https://example.org/a";
+    assert!(check_link_problem("", Purpose::Inspect).is_some());
+    assert!(check_link_problem(other, Purpose::Inspect).is_none());
+    assert!(check_link_problem(other, Purpose::TestSignIn).is_some());
+    assert!(check_link_problem(youtube, Purpose::TestSignIn).is_none());
+    assert!(check_link_problem(&format!("{youtube},{other}"), Purpose::TestSignIn).is_some());
+}
+
+#[test]
+fn settings_tabs_reuse_the_startup_results_and_draft() {
+    let mut app = App::initial_state(Arc::new(tempfile::tempfile().unwrap()), Settings::default());
+    app.rows[0].version = "cached".into();
+    app.links = "https://example.org/a, https://example.org/b".into();
+    let _ = app.update(Message::ShowSettings(Page::Preferences));
+    app.draft.theme = "Dark".into();
+    for page in [
+        Page::Dependencies,
+        Page::About,
+        Page::Preferences,
+        Page::Dependencies,
+    ] {
+        let _ = app.update(Message::ShowSettings(page));
+        assert_eq!(app.page, page);
+        assert!(app.worker.is_none());
+        assert_eq!(app.rows[0].version, "cached");
+        assert_eq!(app.draft.theme, "Dark");
+        assert_eq!(app.check_link, "https://example.org/a");
+    }
+}
+
+fn confirm(title: &str, description: impl Into<String>) -> bool {
+    rfd::MessageDialog::new()
+        .set_title(title)
+        .set_description(description)
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show()
+        == rfd::MessageDialogResult::Yes
+}
+
+fn startup_error(description: impl Into<String>) {
+    let _ = rfd::MessageDialog::new()
+        .set_title("Linkdrop")
+        .set_description(description)
+        .show();
+}
+
+/// True only when `--warm-up` is the first argument after the program name.
+fn is_warm_up(args: impl IntoIterator<Item = OsString>) -> bool {
+    args.into_iter().nth(1).is_some_and(|a| a == "--warm-up")
+}
+
+fn main() -> iced::Result {
+    // The installer runs this once so the new exe is scanned during install and
+    // the system fonts the first window would read are loaded (and cached by
+    // Windows). It then exits: no dialog, lock, window, settings, files or network.
+    if is_warm_up(std::env::args_os()) {
+        let _ = iced::advanced::graphics::text::font_system();
+        return Ok(());
+    }
+    if !matches!(linkdrop_core::unprivileged_session(), Ok(true)) {
+        startup_error("Run Linkdrop as a normal user, not as administrator or root. This protects your system when external dependencies are executed.");
+        return Ok(());
+    }
+    let lock = match settings::instance_lock() {
+        Ok(f) => f,
+        Err(_) => {
+            startup_error("Linkdrop is already running, or its settings directory is unavailable.");
+            return Ok(());
+        }
+    };
+    match dependencies::package_recovery_required() {
+        Ok(false) => {}
+        Ok(true) => {
+            if !confirm(
+                "Unverified package update",
+                "An earlier package update may have been interrupted. Check that WinGet or Homebrew and all installers have finished, and repair the installation if necessary. Only confirm when no related transaction is still running. Linkdrop will then recheck dependencies; it will not retry the update automatically.",
+            ) {
+                return Ok(());
+            }
+            if dependencies::acknowledge_package_recovery().is_err() {
+                startup_error("Could not clear the package recovery marker. No dependency commands will be run.");
+                return Ok(());
+            }
+        }
+        Err(_) => {
+            startup_error(
+                "Could not verify package recovery state. No dependency commands will be run.",
+            );
+            return Ok(());
+        }
+    }
+    if let Err(e) = linkdrop_core::cleanup_credential_sessions() {
+        startup_error(format!("Credential session cleanup failed: {e}"));
+        return Ok(());
+    }
+    let settings = match settings::load() {
+        Ok(s) => s,
+        Err(_) => {
+            startup_error("Settings could not be read and no valid backup is available. The original files have been preserved. Repair or move the settings files before restarting.");
+            return Ok(());
+        }
+    };
+    let lock = Arc::new(lock);
+    // Parsing every installed system font blocks Iced's first text layout
+    // for seconds after a reboot. Load them on this thread while the first
+    // window shows a logo screen without a single word; `FontsReady` then
+    // swaps in the normal interface.
+    let (fonts_done, fonts_loaded) = iced::futures::channel::oneshot::channel();
+    thread::spawn(move || {
+        let _ = iced::advanced::graphics::text::font_system();
+        FONTS_READY.store(true, Ordering::Release);
+        let _ = fonts_done.send(());
+    });
+    // `daemon` takes an `Fn` boot closure and only ever calls it once; the
+    // receiver waits in a lock until that call takes it out.
+    let fonts_loaded = Mutex::new(Some(fonts_loaded));
+    iced::daemon(
+        move || {
+            let mut app = App::new(lock.clone(), settings.clone());
+            let (main_id, open) = window::open(window::Settings {
+                size: MAIN_SIZE,
+                // Attach the native frame and icons before Explorer sees the window.
+                visible: !cfg!(windows),
+                min_size: Some(MAIN_MIN_SIZE),
+                icon: Some(window_icon()),
+                decorations: !cfg!(windows),
+                #[cfg(windows)]
+                platform_specific: window::settings::PlatformSpecific {
+                    undecorated_shadow: false,
+                    ..Default::default()
+                },
+                exit_on_close_request: false,
+                ..Default::default()
+            });
+            app.main_id = main_id;
+            // A poisoned lock still hands over the receiver, and a second
+            // boot call that finds None is covered by the ready-flag check
+            // in fonts_tick.
+            let fonts = fonts_loaded
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take();
+            let task = Task::batch([
+                open.map(Message::WindowOpened),
+                app.initial_theme(),
+                app.check_release(true),
+                match fonts {
+                    Some(loaded) => Task::future(async move {
+                        // `Ok(())` means the fonts finished parsing;
+                        // `Err(Canceled)` means the thread died before it
+                        // could signal. Both end the logo screen: the
+                        // normal interface then loads the fonts on its
+                        // first text layout, exactly the behaviour before
+                        // this feature.
+                        match loaded.await {
+                            Ok(()) | Err(_) => Message::FontsReady,
+                        }
+                    }),
+                    None => Task::none(),
+                },
+            ]);
+            (app, task)
+        },
+        App::update,
+        App::view,
+    )
+    .title(|app: &App, id| {
+        if app.dialog == Some(id) {
+            String::from("Linkdrop — Settings")
+        } else {
+            format!("Linkdrop {}", env!("CARGO_PKG_VERSION"))
+        }
+    })
+    .theme(|app: &App, _| app.theme())
+    .subscription(App::subscription)
+    .run()
+}
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+    #[test]
+    fn a_frame_while_fonts_load_keeps_the_logo_screen() {
+        let mut app =
+            App::initial_state(Arc::new(tempfile::tempfile().unwrap()), Settings::default());
+        // No background thread ran in tests, so the logo screen is due.
+        assert!(!app.fonts_ready);
+        let at = Instant::now();
+        app.fonts_tick(at, false);
+        assert_eq!(app.frame_at, at);
+        assert!(!app.fonts_ready);
+        // The message path routes through the same method with the live flag.
+        let later = Instant::now();
+        let _ = app.update(Message::FontsFrame(later));
+        assert_eq!(app.frame_at, later);
+        assert!(!app.fonts_ready);
+    }
+    #[test]
+    fn fonts_tick_with_the_fonts_loaded_ends_the_logo_screen() {
+        let mut app =
+            App::initial_state(Arc::new(tempfile::tempfile().unwrap()), Settings::default());
+        app.fonts_tick(Instant::now(), true);
+        assert!(app.fonts_ready);
+    }
+    #[test]
+    fn the_boot_signal_ends_the_logo_screen_on_its_own() {
+        let mut app =
+            App::initial_state(Arc::new(tempfile::tempfile().unwrap()), Settings::default());
+        let _ = app.update(Message::FontsReady);
+        assert!(app.fonts_ready);
+    }
+    fn checking() -> (App, engine::Sender) {
+        let mut app = App::initial_state(
+            Arc::new(tempfile::tempfile().unwrap()),
+            Settings {
+                setup_complete: true,
+                ..Settings::default()
+            },
+        );
+        let (tx, rx) = mpsc::sync_channel(16);
+        app.worker = Some(Worker {
+            kind: Kind::Scan,
+            rx,
+            cancel: Arc::new(AtomicBool::new(false)),
+            started: Instant::now(),
+        });
+        app.links = "https://example.org/video".into();
+        (app, tx)
+    }
+    fn checked_rows(success: bool) -> Vec<ToolStatus> {
+        let mut rows = dependencies::empty();
+        for row in rows.iter_mut().take(2) {
+            row.checked = true;
+            row.usable = success;
+            row.path = success.then(|| PathBuf::from(row.id));
+        }
+        rows
+    }
+    #[test]
+    fn download_is_available_before_the_first_window_is_shown() {
+        let mut app = App::new(Arc::new(tempfile::tempfile().unwrap()), Settings::default());
+        assert!(app.worker.is_none());
+        assert!(app.can_start());
+        app.links = "https://example.org/video".into();
+        app.start(Purpose::Download);
+        assert_eq!(app.pending_media, Some(Purpose::Download));
+        assert!(app.worker.is_none());
+    }
+
+    #[test]
+    fn stable_startup_and_late_catalog_updates() {
+        let (mut app, tx) = checking();
+        assert!(app.can_start());
+        tx.send(Event::ToolState(checked_rows(true))).unwrap();
+        tx.send(Event::Status("Checking for updates".into()))
+            .unwrap();
+        let _ = app.tick();
+        assert_eq!(app.status, "Ready to download");
+        assert!(app.can_start() && app.detail.is_empty());
+        assert_eq!(app.dependency_status, "Checking for updates");
+    }
+    #[test]
+    fn early_click_waits_without_cancelling_required_probes() {
+        let (mut app, tx) = checking();
+        app.start(Purpose::Download);
+        assert!(app.downloading() && !app.can_start());
+        assert!(!app.worker.as_ref().unwrap().cancel.load(Ordering::Acquire));
+        let _ = app.update(Message::Pasted(Some("https://example.org/other".into())));
+        assert_eq!(app.links, "https://example.org/video");
+        tx.send(Event::ToolState(checked_rows(true))).unwrap();
+        let _ = app.tick();
+        assert!(app.worker.as_ref().unwrap().cancel.load(Ordering::Acquire));
+        app.cancel();
+        tx.send(Event::Finished("Stopped checking".into(), false))
+            .unwrap();
+        let _ = app.tick();
+        assert!(app.can_start() && !app.busy() && !app.downloading());
+    }
+    #[test]
+    fn missing_tools_clear_the_request_without_installing() {
+        let (mut app, tx) = checking();
+        app.settings.setup_complete = false;
+        app.start(Purpose::Download);
+        tx.send(Event::ToolState(checked_rows(false))).unwrap();
+        tx.send(Event::Finished("Missing tools".into(), false))
+            .unwrap();
+        let _ = app.tick();
+        assert!(!app.busy() && !app.can_start() && !app.downloading());
+        assert_eq!(app.page, Page::Main);
+        assert!(app.status.contains("yt-dlp"));
+    }
+    #[test]
+    fn invalid_links_never_wait_for_a_scan() {
+        let (mut app, tx) = checking();
+        app.links.clear();
+        app.start(Purpose::Download);
+        tx.send(Event::ToolState(checked_rows(true))).unwrap();
+        let _ = app.tick();
+        assert_eq!(app.status, "Invalid video links");
+        assert!(!app.downloading());
+    }
+}
+
+#[cfg(test)]
+mod warm_up_tests {
+    use super::*;
+    fn v(a: &[&str]) -> Vec<OsString> {
+        a.iter().map(OsString::from).collect()
+    }
+    #[test]
+    fn warm_up_exact_match() {
+        assert!(is_warm_up(v(&["linkdrop", "--warm-up"])));
+    }
+    #[test]
+    fn warm_up_no_args() {
+        assert!(!is_warm_up(v(&["linkdrop"])));
+        assert!(!is_warm_up(v(&[])));
+    }
+    #[test]
+    fn warm_up_other_args() {
+        assert!(!is_warm_up(v(&["linkdrop", "--warm-up2"])));
+        assert!(!is_warm_up(v(&["linkdrop", "--other"])));
+    }
+    #[test]
+    fn warm_up_not_first() {
+        assert!(!is_warm_up(v(&["linkdrop", "x", "--warm-up"])));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn warm_up_non_utf8() {
+        use std::os::unix::ffi::OsStringExt;
+        let bad = OsString::from_vec(vec![0xff, 0xfe]);
+        assert!(!is_warm_up(vec![OsString::from("linkdrop"), bad]));
+    }
 }
