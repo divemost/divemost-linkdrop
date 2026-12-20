@@ -17,7 +17,7 @@ try {
     $null = New-Item -ItemType Directory -Force $env:TEMP
     foreach ($file in (Get-Item ./*.exe)) {
         $info = $file.VersionInfo
-        if ($info.ProductVersion -ne '0.25.0-beta.2' -or $info.FileVersion -ne '0.25.0-beta.2' -or $info.FilePrivatePart -ne 4) {
+        if ($info.ProductVersion -ne '0.25.0-beta.2' -or $info.FileVersion -ne '0.25.0-beta.2' -or $info.FilePrivatePart -ne 5) {
             throw "Incorrect file version for $($file.Name) $($info.ProductVersion) $($info.FileVersion) $($info.FilePrivatePart)"
         }
     }
